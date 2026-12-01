@@ -134,18 +134,29 @@ contains
     s = trim(adjustl(b))
   end function g6
 
-  ! V (this rank's part) from the global field.  Rows below iy0 are zeroed.
-  subroutine pipe_scatter(G)
+  ! This rank's part of a field in V's layout (V itself by default) from the
+  ! global field.  Rows below iy0 are zeroed.
+  subroutine pipe_scatter(G, F)
     complex(C_DOUBLE_COMPLEX), intent(in) :: G(0:, 0:, -nz:, :)
-    integer :: iy, ix, iz
-    V(:, :, :, 1:3) = 0
-    do ix = nx0, nxN
-      do iz = -nz, nz
-        do iy = max(ny0 - 2, iy0(iz)), min(nyN + 2, ny)
-          V(iy, iz, ix, 1:3) = G(iy, ix, iz, 1:3)
+    complex(C_DOUBLE_COMPLEX), intent(inout), optional :: F(ny0 - 2:, -nz:, nx0:, :)
+    if (present(F)) then
+      call scatter_into(F)
+    else
+      call scatter_into(V)
+    end if
+  contains
+    subroutine scatter_into(X)
+      complex(C_DOUBLE_COMPLEX), intent(inout) :: X(ny0 - 2:, -nz:, nx0:, :)
+      integer :: iy, ix, iz
+      X(:, :, :, 1:3) = 0
+      do ix = nx0, nxN
+        do iz = -nz, nz
+          do iy = max(ny0 - 2, iy0(iz)), min(nyN + 2, ny)
+            X(iy, iz, ix, 1:3) = G(iy, ix, iz, 1:3)
+          end do
         end do
       end do
-    end do
+    end subroutine scatter_into
   end subroutine pipe_scatter
 
   ! This rank's part of V into a global field (other entries untouched).

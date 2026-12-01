@@ -10,6 +10,8 @@ module pipe_test_utils
   use pipe_grid
   use pipe_setup
   use pipe_io
+  use pipe_fields
+  use mpi_transpose, only: fft_transpose_is_local
 
   implicit none
   private
@@ -119,9 +121,14 @@ contains
     nx0 = 0; nxN = nx; nxB = nx + 1
     nz0 = 0; nzN = nzd - 1; nzB = nzd
     has_terminal = .true.; has_average = .true.
+    fft_transpose_is_local = .true.; overlapping = .false.
     if (allocated(V)) deallocate (V)
     allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3 + nPhi))
     V = 0
+    if (allocated(prhs)) deallocate (prhs)
+    if (allocated(pold)) deallocate (pold)
+    allocate (prhs(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3), pold(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3))
+    prhs = 0; pold = 0
   end subroutine serial_layout
 
   ! Deck, grid (from the restart field), transform sizes and tables of the

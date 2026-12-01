@@ -10,6 +10,7 @@ program test_pipe_flowrate
   use channel_state
   use pipe_grid
   use pipe_io
+  use pipe_fields
   use pipe_linsolve
   use pipe_flowrate
   use pipe_test_utils
@@ -28,7 +29,8 @@ program test_pipe_flowrate
   do isub = 1, 3
     write (k, '(I1)') isub
     call read_dump_v(trim(dir)//'/rhs'//k//'.bin', G)
-    call pipe_scatter(G)
+    call pipe_scatter(G)           ! the wall values
+    call pipe_scatter(G, prhs)     ! the right-hand side
     call pipe_linsolve_run(rk_implicit(isub)*deltat)
     call pipe_correct_flowrate()
     allocate (Gout(0:ny, 0:nx, -nz:nz, 3)); Gout = 0

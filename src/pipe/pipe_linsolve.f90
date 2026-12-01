@@ -30,6 +30,8 @@
 ! and it is counted twice in the continuity row at the wall.  Both vanish for a
 ! wall at rest, the only case dns-pipe is used for.
 !
+! The right-hand side comes from prhs (pipe_rhs), the wall values from V.
+!
 ! CPU reference implementation, one line at a time; a single rank in y.
 module pipe_linsolve
 
@@ -37,6 +39,7 @@ module pipe_linsolve
   use channel_grid
   use channel_state
   use pipe_grid
+  use pipe_fields, only: prhs
   use banded_lu, only: LUdecomp, operator(.bs.)
 
   implicit none
@@ -83,13 +86,17 @@ contains
     n0 = iy0(m)
     rlo = NV*n0; rhi = NV*(ny + 1) - 1
     allocate (A(rlo:rhi, -BW:BW), xr(rlo - NV:rhi), xi(rlo - NV:rhi))
-    ! Step1: right-hand side (V holds it on the rows iy0..ny) and matrix
+    ! Step1: right-hand side (prhs on the rows iy0..ny-1, the wall values of V
+    ! on row ny) and matrix
     xr = 0.0d0; xi = 0.0d0
-    do iy = n0, ny
-      xr(NV*iy + PU) = dreal(V(iy, m, ix, 1)); xi(NV*iy + PU) = dimag(V(iy, m, ix, 1))
-      xr(NV*iy + PV) = dreal(V(iy, m, ix, 2)); xi(NV*iy + PV) = dimag(V(iy, m, ix, 2))
-      xr(NV*iy + PW) = dreal(V(iy, m, ix, 3)); xi(NV*iy + PW) = dimag(V(iy, m, ix, 3))
+    do iy = n0, ny - 1
+      xr(NV*iy + PU) = dreal(prhs(iy, m, ix, 1)); xi(NV*iy + PU) = dimag(prhs(iy, m, ix, 1))
+      xr(NV*iy + PV) = dreal(prhs(iy, m, ix, 2)); xi(NV*iy + PV) = dimag(prhs(iy, m, ix, 2))
+      xr(NV*iy + PW) = dreal(prhs(iy, m, ix, 3)); xi(NV*iy + PW) = dimag(prhs(iy, m, ix, 3))
     end do
+    xr(NV*ny + PU) = dreal(V(ny, m, ix, 1)); xi(NV*ny + PU) = dimag(V(ny, m, ix, 1))
+    xr(NV*ny + PV) = dreal(V(ny, m, ix, 2)); xi(NV*ny + PV) = dimag(V(ny, m, ix, 2))
+    xr(NV*ny + PW) = dreal(V(ny, m, ix, 3)); xi(NV*ny + PW) = dimag(V(ny, m, ix, 3))
     call assemble(A, rlo, ix, m, lambda)
     call apply_bc_axis(A, xr, xi, rlo, ix, m)
     call apply_bc_wall(A, xr, xi, rlo, ix, m)

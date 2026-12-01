@@ -27,7 +27,9 @@ module pipe_grid
   ! Azimuthal transform size per radius, for iy = -1..ny+1 (the ghost rows
   ! copy their neighbour); 1/nzdy is the normalisation of that radius.
   integer(C_INT), allocatable, save :: nzdy(:)
-  !$omp declare target(iy0, nzdy)
+  ! The largest azimuthal mode present at radius iy (iy = -1..ny+1).
+  integer(C_INT), allocatable, save :: mmaxy(:)
+  !$omp declare target(iy0, nzdy, mmaxy)
 
   ! The three-point compact stencils of dns-pipe, per row iy = 1..ny-1 and
   ! offset j = -1..1:  pder(iy, 0, j) = d0 (the weighting of every equation),

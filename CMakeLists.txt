@@ -197,10 +197,12 @@ target_link_libraries(channel_core PUBLIC spectral_core)
 # coordinates, see src/pipe) on spectral_core, without the channel physics.
 add_library(pipe_core
     ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
+    ${CHANNEL_SOURCE_DIR}/pipe/pipe_fields.f90
     ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
     ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
     ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.f90
     ${CHANNEL_SOURCE_DIR}/pipe/pipe_flowrate.f90
+    ${CHANNEL_SOURCE_DIR}/pipe/pipe_rhs.f90
 )
 target_link_libraries(pipe_core PUBLIC spectral_core)
 set(CHANNEL_CORE_LIBS spectral_core channel_core pipe_core)

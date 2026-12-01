@@ -228,7 +228,8 @@ contains
       if (fft_fit(nxd)) exit
     end do
     if (allocated(nzdy)) deallocate (nzdy)
-    allocate (nzdy(-1:ny + 1))
+    if (allocated(mmaxy)) deallocate (mmaxy)
+    allocate (nzdy(-1:ny + 1), mmaxy(-1:ny + 1))
     do iy = 0, ny
       m = nz + 1
       do
@@ -236,6 +237,7 @@ contains
         if (m == 0) exit
         if (iy >= iy0(m)) exit
       end do
+      mmaxy(iy) = m
       nzdy(iy) = 3*m - 1
       do
         nzdy(iy) = nzdy(iy) + 1
@@ -243,6 +245,7 @@ contains
       end do
     end do
     nzdy(-1) = nzdy(0); nzdy(ny + 1) = nzdy(ny)
+    mmaxy(-1) = mmaxy(0); mmaxy(ny + 1) = mmaxy(ny)
     nzd = maxval(nzdy)
   end subroutine pipe_transform_sizes
 
