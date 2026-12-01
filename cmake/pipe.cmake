@@ -16,3 +16,4 @@ function(add_pipe_test name)
 endfunction()
 
 add_pipe_test(test_pipe_setup)
+add_pipe_test(test_pipe_linsolve)
