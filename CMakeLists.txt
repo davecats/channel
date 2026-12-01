@@ -117,6 +117,11 @@ function(channel_fypp_generate out_var)
     set(${out_var} "${generated}" PARENT_SCOPE)
 endfunction()
 
+channel_fypp_generate(SPECTRAL_GENERATED_SOURCES
+    ${CHANNEL_SOURCE_DIR}/util/byte_workspace.fypp
+    ${CHANNEL_SOURCE_DIR}/fft/ffts.fypp
+)
+
 channel_fypp_generate(CHANNEL_GENERATED_SOURCES
     ${CHANNEL_SOURCE_DIR}/numerics/compact_component_solve.fypp
     ${CHANNEL_SOURCE_DIR}/physics/channel_equations.fypp
@@ -124,8 +129,6 @@ channel_fypp_generate(CHANNEL_GENERATED_SOURCES
     ${CHANNEL_SOURCE_DIR}/io/runtime_diagnostics.fypp
     ${CHANNEL_SOURCE_DIR}/io/convvelo.fypp
     ${CHANNEL_SOURCE_DIR}/run/case_setup.fypp
-    ${CHANNEL_SOURCE_DIR}/util/byte_workspace.fypp
-    ${CHANNEL_SOURCE_DIR}/fft/ffts.fypp
     ${CHANNEL_SOURCE_DIR}/linsolve/compact_line_solvers.fypp
     ${CHANNEL_SOURCE_DIR}/linsolve/y_line_solvers.fypp
 )
@@ -134,40 +137,66 @@ channel_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
     ${CHANNEL_SOURCE_DIR}/test/test_convvelo_utils.fypp
 )
 
+# Two libraries.  spectral_core is the part that knows nothing about the
+# equations being solved: the grid and decomposition, the run state, the FFTs,
+# the transposes and the spectral <-> physical round trip with its products,
+# config and restart I/O.  channel_core adds the channel formulation (v-eta
+# equations, compact wall-normal solvers, statistics, autotune, driver) on top.
+# Another set of equations (the pipe target) links spectral_core alone; that
+# spectral_core links nothing above it is what keeps the layering honest.
+#
+# Every target_* setting below is applied to both libraries (foreach over
+# CHANNEL_CORE_LIBS), so the two always compile with the same definitions,
+# include paths and libraries, PRIVATE ones included.
+#
 # Grouped by layer, in the order the layers stack.  CMake resolves Fortran
 # module dependencies itself, so this order is for the reader.
-add_library(channel_core
+add_library(spectral_core
     # util/ -- no domain vocabulary, depends on nothing in the code
     ${CHANNEL_SOURCE_DIR}/util/env_options.f90
     ${CHANNEL_SOURCE_DIR}/util/roctx.f90
     ${CHANNEL_SOURCE_DIR}/util/emu_round.f90
-    # numerics/ -- grid, stencils and dense linear algebra
+    # numerics/ -- grid and dense linear algebra
     ${CHANNEL_SOURCE_DIR}/numerics/channel_grid.f90
-    ${CHANNEL_SOURCE_DIR}/numerics/stencil_coefficients.f90
     ${CHANNEL_SOURCE_DIR}/numerics/banded_lu.f90
     ${CHANNEL_SOURCE_DIR}/fft/fft_kinds.f90
     # physics/ -- the state the equations act on
     ${CHANNEL_SOURCE_DIR}/physics/channel_state.f90
-    ${CHANNEL_SOURCE_DIR}/physics/channel_bcs.f90
-    ${CHANNEL_SOURCE_DIR}/physics/initial_condition.f90
-    # communication and wall-normal solvers
+    # communication
     ${CHANNEL_SOURCE_DIR}/gpu/y_pipeline_nccl.f90
-    ${CHANNEL_SOURCE_DIR}/linsolve/y_schur_solver.f90
     ${CHANNEL_SOURCE_DIR}/mpi/mpi_transpose.f90
-    ${CHANNEL_SOURCE_DIR}/mpi/mpi_autotune.f90
     # io/
     ${CHANNEL_SOURCE_DIR}/io/config.f90
     ${CHANNEL_SOURCE_DIR}/io/restart_io.f90
-    ${CHANNEL_SOURCE_DIR}/io/convvelo_io.f90
-    # everything expanded from .fypp
-    ${CHANNEL_GENERATED_SOURCES}
-    # numerics/ and run/ entries that sit above the generated sources
+    # expanded from .fypp: byte_workspace, ffts
+    ${SPECTRAL_GENERATED_SOURCES}
+    # the round trip and its products
     ${CHANNEL_SOURCE_DIR}/numerics/spectral_products.f90
     ${CHANNEL_SOURCE_DIR}/numerics/channel_transforms.f90
+)
+
+add_library(channel_core
+    # numerics/ -- the compact stencils
+    ${CHANNEL_SOURCE_DIR}/numerics/stencil_coefficients.f90
+    # physics/ -- wall conditions and the start field
+    ${CHANNEL_SOURCE_DIR}/physics/channel_bcs.f90
+    ${CHANNEL_SOURCE_DIR}/physics/initial_condition.f90
+    # wall-normal solvers and decomposition choice
+    ${CHANNEL_SOURCE_DIR}/linsolve/y_schur_solver.f90
+    ${CHANNEL_SOURCE_DIR}/mpi/mpi_autotune.f90
+    # io/
+    ${CHANNEL_SOURCE_DIR}/io/convvelo_io.f90
+    # everything else expanded from .fypp
+    ${CHANNEL_GENERATED_SOURCES}
+    # run/
     ${CHANNEL_SOURCE_DIR}/run/driver.f90
 )
-# build_options.h, included by nearly every source.
-target_include_directories(channel_core PUBLIC "${CHANNEL_SOURCE_DIR}/util")
+target_link_libraries(channel_core PUBLIC spectral_core)
+set(CHANNEL_CORE_LIBS spectral_core channel_core)
+
+foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/util")
+endforeach()
 
 # --------------------------------------------------------------------
 # Physics options
@@ -181,7 +210,9 @@ target_include_directories(channel_core PUBLIC "${CHANNEL_SOURCE_DIR}/util")
 option(CHANNEL_HALF_CHANNEL "Solve a half channel instead of a full one" OFF)
 
 if(CHANNEL_HALF_CHANNEL)
-    target_compile_definitions(channel_core PUBLIC halfchannel)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PUBLIC halfchannel)
+    endforeach()
     message(STATUS "Physics option: half channel")
 endif()
 
@@ -197,7 +228,9 @@ endif()
 # GPU backends only (hipFFT or cuFFT); the FFTW build stops with an error.
 option(CHANNEL_SINGLE "Single-precision xz transforms and explicit-term storage" OFF)
 if(CHANNEL_SINGLE)
-    target_compile_definitions(channel_core PUBLIC CHANNEL_SINGLE)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PUBLIC CHANNEL_SINGLE)
+    endforeach()
     message(STATUS "Precision option: single-precision xz transforms and explicit-term storage")
 endif()
 # The three options CHANNEL_SINGLE replaced: a build tree that still sets one
@@ -232,7 +265,9 @@ endif()
 # MPI
 # --------------------------------------------------------------------
 find_package(MPI REQUIRED Fortran)
-target_link_libraries(channel_core PUBLIC MPI::MPI_Fortran)
+foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    target_link_libraries(${_lib} PUBLIC MPI::MPI_Fortran)
+endforeach()
 
 # --------------------------------------------------------------------
 # Executable
@@ -306,9 +341,13 @@ include(cmake/tests.cmake)
 if (CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O0 -malign-double -fall-intrinsics -ffree-line-length-none -g -fcheck=all -fbacktrace -Wall")
 
-    target_compile_definitions(channel_core PRIVATE HAVE_FFTW)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PRIVATE HAVE_FFTW)
+    endforeach()
     find_package(FFTW REQUIRED COMPONENTS DOUBLE_LIB)
-    target_link_libraries(channel_core PUBLIC FFTW::Double)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_link_libraries(${_lib} PUBLIC FFTW::Double)
+    endforeach()
 
 
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
@@ -318,8 +357,12 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
         set(CMAKE_CUDA_ARCHITECTURES 75 80 86 90 100 120)
     endif()
 
-    target_include_directories(channel_core PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
-    target_link_libraries(channel_core PUBLIC CUDA::cufft CUDA::cudart CUDA::cusparse)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_include_directories(${_lib} PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+    endforeach()
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_link_libraries(${_lib} PUBLIC CUDA::cufft CUDA::cudart CUDA::cusparse)
+    endforeach()
 
     set(_NCCL_ROOT_HINTS)
     foreach(_NCCL_ENV_PATH IN ITEMS
@@ -411,14 +454,22 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
         )
     endif()
     if(NCCL_INCLUDE_DIR AND NCCL_LIBRARY)
-        target_sources(channel_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        target_include_directories(channel_core PRIVATE ${NCCL_INCLUDE_DIR})
-        target_link_libraries(channel_core PUBLIC ${NCCL_LIBRARY})
-        target_compile_definitions(channel_core PRIVATE HAVE_NCCL)
+        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_include_directories(${_lib} PRIVATE ${NCCL_INCLUDE_DIR})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_link_libraries(${_lib} PUBLIC ${NCCL_LIBRARY})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_compile_definitions(${_lib} PRIVATE HAVE_NCCL)
+        endforeach()
         read_nccl_header_version("${NCCL_INCLUDE_DIR}" NCCL_VERSION)
         read_nccl_header_has_alltoall("${NCCL_INCLUDE_DIR}" NCCL_HAS_NATIVE_ALLTOALL)
         if(NCCL_HAS_NATIVE_ALLTOALL)
-            target_compile_definitions(channel_core PRIVATE HAVE_NCCL_ALLTOALL)
+            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+                target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
+            endforeach()
         endif()
         message(STATUS "NCCL y-pipeline backend enabled: version ${NCCL_VERSION}, native AlltoAll=${NCCL_HAS_NATIVE_ALLTOALL}, ${NCCL_LIBRARY}")
     else()
@@ -430,10 +481,14 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
     # FindCUDAToolkit does not report. Look for either, and fall back to
     # compiling the ranges out rather than failing to link.
     if(TARGET CUDA::nvToolsExt)
-        target_link_libraries(channel_core PUBLIC CUDA::nvToolsExt)
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_link_libraries(${_lib} PUBLIC CUDA::nvToolsExt)
+        endforeach()
         set(CHANNEL_HAVE_NVTX ON)
     elseif(CUDA_nvToolsExt_LIBRARY)
-        target_link_libraries(channel_core PUBLIC ${CUDA_nvToolsExt_LIBRARY})
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_link_libraries(${_lib} PUBLIC ${CUDA_nvToolsExt_LIBRARY})
+        endforeach()
         set(CHANNEL_HAVE_NVTX ON)
     else()
         find_library(CUDA_nvtx3interop_LIBRARY
@@ -441,30 +496,42 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
             HINTS ${CUDAToolkit_LIBRARY_DIR} ${CUDAToolkit_LIBRARY_ROOT}
             PATH_SUFFIXES lib lib64 targets/x86_64-linux/lib)
         if(CUDA_nvtx3interop_LIBRARY)
-            target_link_libraries(channel_core PUBLIC ${CUDA_nvtx3interop_LIBRARY})
+            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+                target_link_libraries(${_lib} PUBLIC ${CUDA_nvtx3interop_LIBRARY})
+            endforeach()
             set(CHANNEL_HAVE_NVTX ON)
         endif()
     endif()
     if(CHANNEL_HAVE_NVTX)
-        target_compile_definitions(channel_core PRIVATE HAVE_NVTX)
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_compile_definitions(${_lib} PRIVATE HAVE_NVTX)
+        endforeach()
         message(STATUS "NVTX profiling ranges enabled")
     else()
         message(STATUS "NVTX library not found; roctx ranges compiled out")
     endif()
 
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O3 -mp -mp=gpu -Minfo=mp -Mcache_align -cuda") #
-    target_compile_definitions(channel_core PRIVATE HAVE_CUDA)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PRIVATE HAVE_CUDA)
+    endforeach()
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Intel")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -fpp -O0 -fp-model=precise")
-    target_compile_definitions(channel_core PRIVATE HAVE_FFTW)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PRIVATE HAVE_FFTW)
+    endforeach()
     find_package(FFTW REQUIRED COMPONENTS DOUBLE_LIB)
-    target_link_libraries(channel_core PUBLIC FFTW::Double)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_link_libraries(${_lib} PUBLIC FFTW::Double)
+    endforeach()
 
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -e Z -O2 -hfp0 -homp -lrocprofiler-sdk-roctx")
 
     find_package(hipfort REQUIRED COMPONENTS hip hipfft)
-    target_link_libraries(channel_core PRIVATE hipfort::hip hipfort::hipfft)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_link_libraries(${_lib} PRIVATE hipfort::hip hipfort::hipfft)
+    endforeach()
     find_path(RCCL_INCLUDE_DIR
         NAMES rccl/rccl.h nccl.h
         HINTS ENV RCCL_HOME ENV ROCM_PATH /opt/rocm
@@ -476,26 +543,38 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
         PATH_SUFFIXES lib lib64
     )
     if(RCCL_INCLUDE_DIR AND RCCL_LIBRARY)
-        target_sources(channel_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        target_include_directories(channel_core PRIVATE ${RCCL_INCLUDE_DIR})
-        target_link_libraries(channel_core PRIVATE ${RCCL_LIBRARY})
-        target_compile_definitions(channel_core PRIVATE HAVE_NCCL HAVE_RCCL)
+        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_include_directories(${_lib} PRIVATE ${RCCL_INCLUDE_DIR})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_link_libraries(${_lib} PRIVATE ${RCCL_LIBRARY})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_compile_definitions(${_lib} PRIVATE HAVE_NCCL HAVE_RCCL)
+        endforeach()
         read_nccl_header_version("${RCCL_INCLUDE_DIR}" RCCL_VERSION)
         read_nccl_header_has_alltoall("${RCCL_INCLUDE_DIR}" RCCL_HAS_NATIVE_ALLTOALL)
         if(RCCL_HAS_NATIVE_ALLTOALL)
-            target_compile_definitions(channel_core PRIVATE HAVE_NCCL_ALLTOALL)
+            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+                target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
+            endforeach()
         endif()
         message(STATUS "RCCL communication backend enabled: version ${RCCL_VERSION}, native AlltoAll=${RCCL_HAS_NATIVE_ALLTOALL}, ${RCCL_LIBRARY}")
     else()
         message(STATUS "RCCL not found; CHANNEL_COMM=nccl backend disabled for HIP")
     endif()
-    target_compile_definitions(channel_core PRIVATE HAVE_HIP)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PRIVATE HAVE_HIP)
+    endforeach()
     message(STATUS "hipfort_DIR = ${hipfort_DIR}")
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O2 -fopenmp -fopenmp -fopenmp-targets=amdgcn-amd-amdhsa --offload-arch=gfx942")
 
     find_package(hipfort REQUIRED COMPONENTS hip hipfft)
-    target_link_libraries(channel_core PUBLIC hipfort::hip hipfort::hipfft)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_link_libraries(${_lib} PUBLIC hipfort::hip hipfort::hipfft)
+    endforeach()
     find_path(RCCL_INCLUDE_DIR
         NAMES rccl/rccl.h nccl.h
         HINTS ENV RCCL_HOME ENV ROCM_PATH /opt/rocm
@@ -507,20 +586,30 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
         PATH_SUFFIXES lib lib64
     )
     if(RCCL_INCLUDE_DIR AND RCCL_LIBRARY)
-        target_sources(channel_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        target_include_directories(channel_core PRIVATE ${RCCL_INCLUDE_DIR})
-        target_link_libraries(channel_core PUBLIC ${RCCL_LIBRARY})
-        target_compile_definitions(channel_core PRIVATE HAVE_NCCL HAVE_RCCL)
+        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_include_directories(${_lib} PRIVATE ${RCCL_INCLUDE_DIR})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_link_libraries(${_lib} PUBLIC ${RCCL_LIBRARY})
+        endforeach()
+        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            target_compile_definitions(${_lib} PRIVATE HAVE_NCCL HAVE_RCCL)
+        endforeach()
         read_nccl_header_version("${RCCL_INCLUDE_DIR}" RCCL_VERSION)
         read_nccl_header_has_alltoall("${RCCL_INCLUDE_DIR}" RCCL_HAS_NATIVE_ALLTOALL)
         if(RCCL_HAS_NATIVE_ALLTOALL)
-            target_compile_definitions(channel_core PRIVATE HAVE_NCCL_ALLTOALL)
+            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+                target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
+            endforeach()
         endif()
         message(STATUS "RCCL communication backend enabled: version ${RCCL_VERSION}, native AlltoAll=${RCCL_HAS_NATIVE_ALLTOALL}, ${RCCL_LIBRARY}")
     else()
         message(STATUS "RCCL not found; CHANNEL_COMM=nccl backend disabled for HIP")
     endif()
-    target_compile_definitions(channel_core PRIVATE HAVE_HIP)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_compile_definitions(${_lib} PRIVATE HAVE_HIP)
+    endforeach()
     message(STATUS "hipfort_DIR = ${hipfort_DIR}")
 endif()
 
