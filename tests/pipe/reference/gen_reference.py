@@ -116,6 +116,10 @@ def main():
             shutil.copy(os.path.join(w, 'Runtime.dat'), os.path.join(data, f'step{n}.runtime'))
         with open(os.path.join(data, 'cyl.in'), 'w') as f:
             f.write(deck(2 * DT, DT, 'S0.dat'))
+        # the pipe executable's end-to-end test: 10 steps (and one more that
+        # is never written), a field after every step
+        with open(os.path.join(data, 'steps.in'), 'w') as f:
+            f.write(deck(11 * DT, DT, 'S0.dat'))
     print('reference data written to', data)
 
 

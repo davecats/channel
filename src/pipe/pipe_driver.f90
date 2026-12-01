@@ -1,0 +1,187 @@
+#include "build_options.h"
+
+! Start-up, time loop and run-time output of the pipe, after dns-pipe's
+! pipe.cpl and primcylsync.cpl:
+!
+!   while time < t_max - deltat/2:
+!     outstats; time += deltat
+!     for each RK substep: buildrhs; linsolve; flow-rate correction
+!
+! outstats writes one line of Runtime.dat per step (time, wall shear
+! -d1n.umean(ny-2:ny), centreline velocity, flow rate, kinetic energy of the
+! fluctuations, CFL*deltat, deltat), adapts deltat when cflmax is set, and
+! writes vfield<n>.dat whenever time crosses a multiple of dt_field.
+!
+! One rank in y for now; several ranks in x/z use channel's transposes.
+module pipe_driver
+
+  use, intrinsic :: iso_c_binding
+  use mpi_f08
+  use channel_grid
+  use channel_state
+  use pipe_grid
+  use pipe_fields
+  use pipe_setup
+  use pipe_io
+  use pipe_linsolve
+  use pipe_flowrate
+  use pipe_rhs
+  use mpi_transpose, only: init_MPI, free_MPI
+  use env_options, only: env_int
+  use ffts
+
+  implicit none
+  private
+
+  public :: pipe_initialize, pipe_timeloop, pipe_finalize
+
+  integer, save :: runtime_unit = -1, nfield = 0
+  real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
+
+contains
+
+  ! restart_override replaces the deck's restart_file (tests run from another
+  ! directory than the data).
+  subroutine pipe_initialize(deck_file, restart_override)
+    character(len=*), intent(in) :: deck_file
+    character(len=*), intent(in), optional :: restart_override
+    type(pipe_deck) :: deck
+    complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
+    character(len=:), allocatable :: restart
+    integer :: ierr, npy_env, iy
+
+    call MPI_Init(ierr)
+    call MPI_Comm_rank(MPI_COMM_WORLD, iproc, ierr)
+    call MPI_Comm_size(MPI_COMM_WORLD, nproc, ierr)
+
+    call read_cyl_in(deck_file, deck)
+    time = 0.0d0                     ! the restart header sets it with time_from_restart
+    restart = deck%restart_file
+    if (present(restart_override)) restart = restart_override
+    if (len(restart) > 0) then
+      call pipe_read_vfield(restart, G, .true.)
+    else
+      call pipe_default_grid()
+    end if
+    call pipe_transform_sizes()
+    if (.not. env_int('CHANNEL_NPY', npy_env)) npy_env = 1
+    overlapping = .false.
+    call init_MPI(nx + 1, nz, ny, nzd, nPhi, overlapping, npy_env)
+    if (npy_grid /= 1) then
+      if (has_terminal) print *, 'ERROR: the pipe runs with one rank in y so far (CHANNEL_NPY=1)'
+      call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
+    end if
+    allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3))
+    V = 0
+    call pipe_setup_derivatives()
+    call pipe_set_rinv()
+#if defined(HAVE_FFTW) && !defined(HAVE_CUDA) && !defined(HAVE_HIP)
+    call init_fft(nxd, nxB, nzd, nzB, nPhi, overlapping)
+#endif
+    call pipe_rhs_init()
+
+    if (len(restart) > 0) then
+      call pipe_axis_rows(G)
+      call pipe_scatter(G)
+      deallocate (G)
+    else if (has_average) then
+      do iy = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+        V(iy, 0, 0, 3) = 1.0d0
+      end do
+    end if
+    if (has_average) V(:, 0, 0, 1) = V(:, 0, 0, 1) - u_conv
+    flowx = 0.0d0
+
+    if (has_terminal) then
+      write (*, '(A,I0,A,I0)') 'nproc=', nproc, char(9)//'npxz=', npxz
+      write (*, '(A,I0,A,I0,A,I0,A,G0.6,A,G0.6,A,G0.6)') 'nx=', nx, char(9)//'ny=', ny, char(9)//'nz=', nz, &
+        char(9)//'htcoef=', a, char(9)//'2*PI/alpha0=', 2*PI/alfa0, char(9)//'Re=', 1/ni
+      write (*, '(A,G0.6,A,G0.6,A,G0.6,A,G0.6,A,G0.6)') 'deltat=', deltat, char(9)//'cflmax=', cflmax, &
+        char(9)//'t_max=', t_max, char(9)//'dt_field=', dt_field, char(9)//'u_conv=', u_conv
+      write (*, '(A,I0,A,I0)') 'nxd=', nxd, char(9)//'nzd(wall)=', nzd
+      open (newunit=runtime_unit, file='Runtime.dat', status='replace', action='write')
+    end if
+
+    ! the CFL number of the start field, as the initial convolutions do
+    cfl = 0.0d0
+    call pipe_start_cfl()
+  end subroutine pipe_initialize
+
+  subroutine pipe_timeloop()
+    integer(C_INT) :: k
+    do while (time < t_max - deltat/2)
+      call outstats()
+      time = time + deltat
+      do k = 1, 3
+        call pipe_buildrhs(k)
+        call pipe_linsolve_run(pipe_rk_implicit(k))
+        call pipe_correct_flowrate()
+      end do
+    end do
+  end subroutine pipe_timeloop
+
+  subroutine pipe_finalize()
+    integer :: ierr
+    if (runtime_unit >= 0) close (runtime_unit)
+    call pipe_rhs_free()
+    call pipe_linsolve_free()
+    call MPI_Finalize(ierr)
+  end subroutine pipe_finalize
+
+  subroutine outstats()
+    real(C_DOUBLE), allocatable :: slice_en(:), umean(:)
+    real(C_DOUBLE) :: en, cflm, s, shear
+    integer(C_INT) :: iy, ix, iz
+    integer :: ierr
+    character(len=64) :: name
+    complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
+
+    allocate (slice_en(0:ny), umean(0:ny))
+    slice_en = 0.0d0; umean = 0.0d0
+    do iy = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+      s = 0.0d0
+      do ix = nx0, nxN
+        do iz = -nz, nz
+          if ((ix == 0 .and. iz == 0) .or. iy < iy0(iz)) cycle
+          s = s + 0.5d0*(norm2c(V(iy, iz, ix, 1)) + norm2c(V(iy, iz, ix, 2)) + norm2c(V(iy, iz, ix, 3))) &
+              *merge(1.0d0, 2.0d0, ix == 0)
+        end do
+      end do
+      slice_en(iy) = s
+    end do
+    call MPI_Allreduce(MPI_IN_PLACE, slice_en, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+    en = pipe_yz_integr(slice_en)
+    call MPI_Allreduce(cfl, cflm, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+    cfl = 0.0d0
+    if (has_average) umean = dreal(V(0:ny, 0, 0, 1))
+    call MPI_Allreduce(MPI_IN_PLACE, umean, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+    if (abs(cflmax) > 1.0d-15) deltat = cflmax/cflm
+    if (has_terminal) then
+      shear = -(d1n(-1)*umean(ny - 2) + d1n(0)*umean(ny - 1) + d1n(1)*umean(ny))
+      write (runtime_unit, '(7(ES24.16E3))') time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
+      flush (runtime_unit)
+      write (*, '(F12.6,2X,ES16.9,2X,F10.6,2X,F10.6,2X,ES19.12,2X,F10.6,2X,ES12.5)') &
+        time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
+    end if
+
+    if (time > 0 .and. floor((time + deltat/2)/dt_field) > floor((time - deltat/2)/dt_field)) then
+      nfield = nfield + 1
+      allocate (G(0:ny, 0:nx, -nz:nz, 3))
+      G = 0
+      call pipe_gather_local(G)
+      call MPI_Allreduce(MPI_IN_PLACE, G, size(G), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
+      G(:, 0, 0, 1) = G(:, 0, 0, 1) + u_conv
+      if (has_terminal) then
+        write (name, '(A,I0,A)') 'vfield', nfield, '.dat'
+        call pipe_write_vfield(trim(name), G, time)
+      end if
+    end if
+  end subroutine outstats
+
+  ! CPL's NORM: the squared modulus.
+  pure real(C_DOUBLE) function norm2c(c)
+    complex(C_DOUBLE_COMPLEX), intent(in) :: c
+    norm2c = dreal(c)**2 + dimag(c)**2
+  end function norm2c
+
+end module pipe_driver

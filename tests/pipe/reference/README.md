@@ -32,6 +32,7 @@ axis, the others start off it.  nxd = 8; the azimuthal transform size nzd(iy) va
 | File | Content |
 |---|---|
 | `cyl.in` | the deck (restart_file = S0.dat) |
+| `steps.in` | the same deck for 11 steps with a field after every step (the pipe executable's end-to-end test) |
 | `init.dat` | perturbed Poiseuille flow (seed 20261201), ix <= 2, abs(m) <= 4, shapes regular at the axis |
 | `S0.dat` | init.dat after 100 steps: the start field of every test (dns-pipe vfield format) |
 | `setup.bin` | int32 nx, ny, nz, nxd; float64 y(0:ny); int32 iy0(0:nz), nzd(0:ny); float64 (d0, d1, drd) for iy = 1..ny-1, j = -1..1; d10(-1:1), d1n(-1:1); dc(iz, ieq, j) for iz = 0..nz, ieq = 0..3, j = 0..2 (last index fastest) |

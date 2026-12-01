@@ -23,6 +23,9 @@
 ! and with the substep's coefficients (a, b, c)/60 = (16, 32, 17), (4, 25, 25),
 ! (10, 45, 0):  prhs = D0V + deltat (a impl + b expl - pold)/60,  pold = c expl.
 !
+! The CFL number is sampled in the first substep of every step, as dns-pipe
+! does, into channel_state's cfl (the maximum since outstats last read it).
+!
 ! CPU (FFTW) only so far.
 module pipe_rhs
 
@@ -38,7 +41,9 @@ module pipe_rhs
   implicit none
   private
 
-  public :: pipe_rhs_init, pipe_buildrhs, pipe_rhs_free, pipe_rk_implicit
+  public :: pipe_rhs_init, pipe_buildrhs, pipe_rhs_free, pipe_rk_implicit, pipe_start_cfl
+
+  real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
 
   ! dns-pipe's RK_rai: implicit, explicit and carried-over coefficients (/60).
   real(C_DOUBLE), parameter :: RK_A(3) = [16.0d0, 4.0d0, 10.0d0]
@@ -122,8 +127,41 @@ contains
     rk_substep = k
     ode = [RK_A(k), RK_B(k), RK_C(k)]
     call transform_to_physical(pipe_assemble)
+    ! dns-pipe samples the CFL number in the first substep of a step
+    if (k == 1) call pipe_compute_cfl()
     call transform_back_and_build_rhs(ode, pipe_stash_product, pipe_zforward)
   end subroutine pipe_buildrhs
+
+  ! The CFL number of the start field (dns-pipe's initial convolutions).
+  subroutine pipe_start_cfl()
+    call transform_to_physical(pipe_assemble)
+    call pipe_compute_cfl()
+  end subroutine pipe_start_cfl
+
+  ! max over the radii 0..ny-1 of |u|/dx + |v|/dy + |w|/(r dz), each maximum
+  ! taken separately over the plane, on the odd x points only (dns-pipe reads
+  ! the imaginary halves of its packed real transform), rVVdx in physical space.
+  subroutine pipe_compute_cfl()
+    real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw
+    integer(C_INT) :: i, j, k
+    dx = PI/(alfa0*nxd)
+    do i = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+      dyl = y(i + 1) - y(i)
+      dzl = 2*PI/max(1, nzdy(i))
+      rad = 0.5d0*(y(i + 1) + y(i))
+      mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
+      do j = 1, nzB
+        if (nz0 + j - 1 >= nzdy(i)) cycle
+        do k = 2, 2*nxd, 2
+          mu = max(mu, abs(rVVdx(k, j, i, 1)))
+          mv = max(mv, abs(rVVdx(k, j, i, 2)))
+          mw = max(mw, abs(rVVdx(k, j, i, 3)))
+        end do
+      end do
+      cfl = max(cfl, mu/dx + mv/dyl + mw/(rad*dzl))
+    end do
+  end subroutine pipe_compute_cfl
+
 
   ! Component m of V into VVdz(:, :, :, to), each radius with its own size,
   ! then to physical space in z.

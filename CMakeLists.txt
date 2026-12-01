@@ -192,20 +192,36 @@ add_library(channel_core
     ${CHANNEL_SOURCE_DIR}/run/driver.f90
 )
 target_link_libraries(channel_core PUBLIC spectral_core)
+set(CHANNEL_CORE_LIBS spectral_core channel_core)
 
 # The pipe target: dns-pipe's discretisation (coupled p, u, v, w in cylindrical
 # coordinates, see src/pipe) on spectral_core, without the channel physics.
-add_library(pipe_core
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_fields.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_flowrate.f90
-    ${CHANNEL_SOURCE_DIR}/pipe/pipe_rhs.f90
-)
-target_link_libraries(pipe_core PUBLIC spectral_core)
-set(CHANNEL_CORE_LIBS spectral_core channel_core pipe_core)
+# Its transforms exist for the FFTW (CPU) backend only so far, so it is built by
+# default there and only on request elsewhere (-DCHANNEL_BUILD_PIPE=ON), where
+# it compiles but stops at start-up.
+if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
+    set(_pipe_default ON)
+else()
+    set(_pipe_default OFF)
+endif()
+option(CHANNEL_BUILD_PIPE "Build the pipe target (src/pipe)" ${_pipe_default})
+if(CHANNEL_BUILD_PIPE)
+    add_library(pipe_core
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_fields.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_flowrate.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_rhs.f90
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_driver.f90
+    )
+    target_link_libraries(pipe_core PUBLIC spectral_core)
+    list(APPEND CHANNEL_CORE_LIBS pipe_core)
+    add_executable(pipe ${CHANNEL_SOURCE_DIR}/pipe/pipe.f90)
+    target_link_libraries(pipe PRIVATE pipe_core)
+    message(STATUS "Pipe target: on")
+endif()
 
 foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
     target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/util")
@@ -344,7 +360,9 @@ target_link_libraries(test_scalar_neumann PRIVATE channel_core)
 # Add a CTest target
 enable_testing()
 include(cmake/tests.cmake)
-include(cmake/pipe.cmake)
+if(CHANNEL_BUILD_PIPE)
+    include(cmake/pipe.cmake)
+endif()
 
 # --------------------------------------------------------------------
 # Compiler flags

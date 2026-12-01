@@ -125,13 +125,49 @@ contains
     close (u)
   end subroutine pipe_write_vfield
 
-  ! %g-like formatting with 6 significant digits, as CPL writes numbers.
+  ! C's %g with 6 significant digits, as CPL writes numbers: fixed notation
+  ! for 1e-4 <= |x| < 1e6, exponent notation otherwise, trailing zeros dropped.
   function g6(x) result(s)
     real(C_DOUBLE), intent(in) :: x
     character(len=:), allocatable :: s
-    character(len=40) :: b
-    write (b, '(G0.6)') x
-    s = trim(adjustl(b))
+    character(len=40) :: b, m, ex
+    integer :: e, k
+    if (x == 0.0d0) then
+      s = '0'
+      return
+    end if
+    write (b, '(ES14.5E3)') x                  ! d.ddddde+eee, rounded to 6 digits
+    k = index(b, 'E')
+    read (b(k + 1:), *) e
+    if (e >= -4 .and. e < 6) then
+      write (m, '(F40.'//itoa(5 - e)//')') x
+      s = strip(trim(adjustl(m)))
+    else
+      m = strip(trim(adjustl(b(1:k - 1))))
+      write (ex, '(I3.2)') abs(e)
+      s = trim(m)//'e'//merge('-', '+', e < 0)//trim(adjustl(ex))
+    end if
+  contains
+    function strip(t) result(r)
+      character(len=*), intent(in) :: t
+      character(len=:), allocatable :: r
+      integer :: n
+      r = t
+      if (index(r, '.') == 0) return
+      n = len(r)
+      do while (r(n:n) == '0')
+        n = n - 1
+      end do
+      if (r(n:n) == '.') n = n - 1
+      r = r(1:n)
+    end function strip
+    function itoa(i) result(r)
+      integer, intent(in) :: i
+      character(len=:), allocatable :: r
+      character(len=12) :: t
+      write (t, '(I0)') i
+      r = trim(t)
+    end function itoa
   end function g6
 
   ! This rank's part of a field in V's layout (V itself by default) from the

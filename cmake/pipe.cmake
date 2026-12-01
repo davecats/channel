@@ -15,6 +15,17 @@ function(add_pipe_test name)
     set_tests_properties(${name} PROPERTIES PROCESSORS 1)
 endfunction()
 
+# The end-to-end test drives the whole pipe (MPI included) and writes its
+# output files, so it gets its own working directory.
+add_executable(test_pipe_steps ${CHANNEL_SOURCE_DIR}/pipe/test/test_pipe_steps.f90)
+target_link_libraries(test_pipe_steps PRIVATE pipe_test_utils)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/pipe_steps)
+add_test(NAME test_pipe_steps
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                 $<TARGET_FILE:test_pipe_steps> ${PIPE_TEST_DATA} ${MPIEXEC_POSTFLAGS}
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/pipe_steps)
+set_tests_properties(test_pipe_steps PROPERTIES PROCESSORS 1)
+
 add_pipe_test(test_pipe_setup)
 add_pipe_test(test_pipe_linsolve)
 add_pipe_test(test_pipe_flowrate)
