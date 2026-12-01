@@ -33,12 +33,27 @@ module channel_transforms
   ! The right-hand-side builder transform_back_and_build_rhs calls once per
   ! product: component is the product number (build_products' m) and from the
   ! VVdz buffer that holds its transform.
+  !
+  ! The two optional hooks replace the steps that depend on how the z
+  ! direction is discretised (the pipe transforms each radius with its own
+  ! size): component_assembler fills VVdz(:, :, :, to) with component m of V
+  ! and transforms it to physical space in z (default: assemble_vvdz + IFT);
+  ! buffer_ztransform takes VVdz(:, :, :, from) back to spectral space in z
+  ! (default: FFT).
   abstract interface
     subroutine rhs_builder(ODE, component, from)
       import :: C_DOUBLE, C_INT
       real(C_DOUBLE), intent(in) :: ODE(1:3)
       integer(C_INT), intent(in) :: component, from
     end subroutine rhs_builder
+    subroutine component_assembler(m, to)
+      import :: C_INT
+      integer(C_INT), intent(in) :: m, to
+    end subroutine component_assembler
+    subroutine buffer_ztransform(from)
+      import :: C_INT
+      integer(C_INT), intent(in) :: from
+    end subroutine buffer_ztransform
   end interface
 
 CONTAINS
@@ -130,8 +145,9 @@ CONTAINS
     end do
   END SUBROUTINE compute_cfl
 
-  SUBROUTINE transform_to_physical()
+  SUBROUTINE transform_to_physical(assemble)
     IMPLICIT NONE
+    procedure(component_assembler), optional :: assemble
     integer(C_INT) ::  m, to, from, mm1
     type(MPI_Request), dimension(:) :: requests(3 + nPhi)
     DO m = 1, MERGE(3 + nPhi + 1, 3 + nPhi, overlapping)
@@ -143,12 +159,18 @@ CONTAINS
 
       ! Step 1: assemble, pack, post alltoall (only if in range)
       if (m <= 3 + nPhi) then
-        call roctxPush("transform_to_physical assemble_vvdz")
-        CALL assemble_vvdz(m, to)
-        call roctxPop("transform_to_physical assemble_vvdz")
-        call roctxPush("transform_to_physical IFT")
-        CALL IFT(VVdz(:, :, :, to))
-        call roctxPop("transform_to_physical IFT")
+        if (present(assemble)) then
+          call roctxPush("transform_to_physical assemble")
+          call assemble(m, to)
+          call roctxPop("transform_to_physical assemble")
+        else
+          call roctxPush("transform_to_physical assemble_vvdz")
+          CALL assemble_vvdz(m, to)
+          call roctxPop("transform_to_physical assemble_vvdz")
+          call roctxPush("transform_to_physical IFT")
+          CALL IFT(VVdz(:, :, :, to))
+          call roctxPop("transform_to_physical IFT")
+        end if
         if (fft_transpose_is_local) then
           call roctxPush("transform_to_physical repack_zTOx_local")
           call repack_zTOx_local(VVdz(:, :, :, to), VVdx(:, :, :, to))
@@ -181,11 +203,12 @@ CONTAINS
     END DO
   END SUBROUTINE transform_to_physical
 
-  SUBROUTINE transform_back_and_build_rhs(ODE, buildrhs)
+  SUBROUTINE transform_back_and_build_rhs(ODE, buildrhs, zforward)
     IMPLICIT NONE
     integer(C_INT) ::  m, mm1, to, from
     real(C_DOUBLE), intent(in) :: ODE(1:3)
     procedure(rhs_builder) :: buildrhs
+    procedure(buffer_ztransform), optional :: zforward
     type(MPI_Request), dimension(:) :: requests(6 + 3*nPhi)
     ! Reverse pass to build rVVdx
     DO m = 1, MERGE(6 + 3*nPhi + 1, 6 + 3*nPhi, overlapping)
@@ -227,7 +250,11 @@ CONTAINS
           call roctxPop("transform_back unpack_xTOz")
         end if
         call roctxPush("transform_back FFT")
-        call FFT(VVdz(:, :, :, from))
+        if (present(zforward)) then
+          call zforward(from)
+        else
+          call FFT(VVdz(:, :, :, from))
+        end if
         call roctxPop("transform_back FFT")
         call roctxPush("transform_back buildrhs")
         call buildrhs(ODE, mm1, from)
