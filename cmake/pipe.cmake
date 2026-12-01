@@ -3,6 +3,7 @@
 # data directory as its argument and writes nothing there.
 
 set(PIPE_TEST_DATA ${CMAKE_SOURCE_DIR}/tests/pipe/data)
+set(PIPE_TEST_DATA_X6 ${CMAKE_SOURCE_DIR}/tests/pipe/data_x6)
 
 add_library(pipe_test_utils STATIC ${CHANNEL_SOURCE_DIR}/pipe/test/pipe_test_utils.f90)
 target_link_libraries(pipe_test_utils PUBLIC pipe_core)
@@ -29,22 +30,30 @@ endfunction()
 add_executable(test_pipe_steps ${CHANNEL_SOURCE_DIR}/pipe/test/test_pipe_steps.f90)
 target_link_libraries(test_pipe_steps PRIVATE pipe_test_utils)
 
-function(add_pipe_steps_test name nprocs)
+function(add_pipe_steps_test name nprocs data)
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name}.run)
     file(MAKE_DIRECTORY ${dir})
     add_test(NAME ${name}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${nprocs} ${MPIEXEC_PREFLAGS}
-                     $<TARGET_FILE:test_pipe_steps> ${PIPE_TEST_DATA} ${MPIEXEC_POSTFLAGS}
+                     $<TARGET_FILE:test_pipe_steps> ${data} ${MPIEXEC_POSTFLAGS}
              WORKING_DIRECTORY ${dir})
     set_tests_properties(${name} PROPERTIES PROCESSORS ${nprocs} ENVIRONMENT "${ARGN}")
 endfunction()
 
-add_pipe_steps_test(test_pipe_steps 1)
-add_pipe_steps_test(test_pipe_steps_npy2 2 CHANNEL_NPY=2)
-add_pipe_steps_test(test_pipe_steps_npy3 3 CHANNEL_NPY=3)
-add_pipe_steps_test(test_pipe_steps_npy4 4 CHANNEL_NPY=4)
-add_pipe_steps_test(test_pipe_steps_npy3_fft 3 CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft)
-add_pipe_steps_test(test_pipe_steps_npy3_list 3 CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
+add_pipe_steps_test(test_pipe_steps 1 ${PIPE_TEST_DATA})
+add_pipe_steps_test(test_pipe_steps_npy2 2 ${PIPE_TEST_DATA} CHANNEL_NPY=2)
+add_pipe_steps_test(test_pipe_steps_npy3 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3)
+add_pipe_steps_test(test_pipe_steps_npy4 4 ${PIPE_TEST_DATA} CHANNEL_NPY=4)
+add_pipe_steps_test(test_pipe_steps_npy3_fft 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft)
+add_pipe_steps_test(test_pipe_steps_npy3_list 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
+
+# The x/z split, alone and with the y split, on the second reference case
+# (data_x6: 6 axial modes, so they divide over 2 and 3 ranks; nzd = 24).
+add_pipe_steps_test(test_pipe_steps_x6 1 ${PIPE_TEST_DATA_X6})
+add_pipe_steps_test(test_pipe_steps_x6_npxz2 2 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=1)
+add_pipe_steps_test(test_pipe_steps_x6_npxz3 3 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=1)
+add_pipe_steps_test(test_pipe_steps_x6_npy2_npxz2 4 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=2)
+add_pipe_steps_test(test_pipe_steps_x6_npy3_npxz2 6 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft)
 
 add_pipe_test(test_pipe_setup)
 add_pipe_test(test_pipe_linsolve)

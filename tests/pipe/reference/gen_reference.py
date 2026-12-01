@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate tests/pipe/data from the dns-pipe executable.
 
-    python3 -I gen_reference.py <dns-pipe checkout> <CPL 2015 directory>
+    python3 -I gen_reference.py <dns-pipe checkout> <CPL 2015 directory> [x6]
 
 dns-pipe (Luchini/Quadrio, commit 602c394) is compiled unmodified with CPL 2015-Sep, the last CPL that
 ships oldsymbolic.cpl (see README.md for the three adaptations a current gcc/glibc needs).  The script
@@ -11,6 +11,9 @@ ships oldsymbolic.cpl (see README.md for the three adaptations a current gcc/gli
      with pipe; the result is S0.dat, the start field of every test,
   3. runs dump from S0: setup.bin and the state after every call of one time step,
   4. runs pipe from S0 for 1 and 10 steps: step1.dat, step10.dat (+ their Runtime.dat).
+
+With the argument x6 it writes the second, smaller set ../data_x6 instead: nx = 5 (6 axial modes,
+so the pipe can split them over 2 or 3 ranks), the start field and steps 4 only (no dumps).
 """
 import os
 import shutil
@@ -86,8 +89,12 @@ def run(exe, workdir, nsteps, restart):
 
 
 def main():
+    global NX
     dnspipe, cpl = map(os.path.abspath, sys.argv[1:3])
-    data = os.path.join(os.path.dirname(HERE), 'data')
+    x6 = len(sys.argv) > 3 and sys.argv[3] == 'x6'
+    if x6:
+        NX = 5
+    data = os.path.join(os.path.dirname(HERE), 'data_x6' if x6 else 'data')
     os.makedirs(data, exist_ok=True)
     env = dict(os.environ, CC=CC, PATH=cpl + ':' + os.environ['PATH'])
     with tempfile.TemporaryDirectory() as tmp:
@@ -104,18 +111,20 @@ def main():
         run(os.path.join(b, 'pipe'), os.path.join(tmp, 'spinup'), SPINUP, init)
         s0 = os.path.join(data, 'S0.dat')
         shutil.copy(os.path.join(tmp, 'spinup', 'vfield1.dat'), s0)
-        d = os.path.join(tmp, 'dump')
-        run(os.path.join(b, 'dump'), d, 1, s0)
-        for f in sorted(os.listdir(d)):
-            if f.endswith('.bin'):
-                shutil.copy(os.path.join(d, f), data)
+        if not x6:
+            d = os.path.join(tmp, 'dump')
+            run(os.path.join(b, 'dump'), d, 1, s0)
+            for f in sorted(os.listdir(d)):
+                if f.endswith('.bin'):
+                    shutil.copy(os.path.join(d, f), data)
         for n in (1, 10):
             w = os.path.join(tmp, f'step{n}')
             run(os.path.join(b, 'pipe'), w, n, s0)
             shutil.copy(os.path.join(w, 'vfield1.dat'), os.path.join(data, f'step{n}.dat'))
             shutil.copy(os.path.join(w, 'Runtime.dat'), os.path.join(data, f'step{n}.runtime'))
-        with open(os.path.join(data, 'cyl.in'), 'w') as f:
-            f.write(deck(2 * DT, DT, 'S0.dat'))
+        if not x6:
+            with open(os.path.join(data, 'cyl.in'), 'w') as f:
+                f.write(deck(2 * DT, DT, 'S0.dat'))
         # the pipe executable's end-to-end test: 10 steps (and one more that
         # is never written), a field after every step
         with open(os.path.join(data, 'steps.in'), 'w') as f:

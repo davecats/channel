@@ -43,6 +43,12 @@ axis, the others start off it.  nxd = 8; the azimuthal transform size nzd(iy) va
 | `flowx.bin` | flowx after the step |
 | `step1.dat`, `step10.dat` | fields after 1 and 10 steps of the pipe executable, `*.runtime` its Runtime.dat |
 
+## Second set: `../data_x6`
+
+`gen_reference.py ... x6`: the same case with nx = 5, so that the 6 axial modes divide over 2 and 3
+ranks (tests of the x/z split): `init.dat`, `S0.dat`, `steps.in`, `step1.dat`, `step10.dat` and their
+`.runtime`, no dumps.
+
 Dumps of V (`dumpV` in `dump.cpl`): complex128 (u, v, w) for iy = 0..ny, ix = 0..nx,
 iz = -nz..nz where iy >= iy0(abs(iz)), last index fastest.  oldrhs dumps: iy = 1..ny-1 and
 iy >= iy0 + 1.  `../vfield.py` reads both formats.
