@@ -6,7 +6,9 @@
 ! transform_to_physical takes V forward: assemble the z-padded buffer, inverse
 ! transform in z, transpose z->x, zero the x padding, inverse transform in x.
 ! transform_back_and_build_rhs takes the nonlinear products the other way and
-! accumulates the right-hand side.  Both walk one component per iteration and,
+! hands each one, as it arrives in VVdz, to the caller's right-hand-side
+! builder (channel_equations' buildrhs for the channel), so that this module
+! does not depend on the equations being solved.  Both walk one component per iteration and,
 ! when overlapping is on, run one iteration ahead so the alltoall of component
 ! m overlaps the transforms of component m-1 -- which is why the loop bound and
 ! the two buffer indices are MERGE expressions rather than constants.
@@ -20,7 +22,6 @@ module channel_transforms
   use, intrinsic :: iso_c_binding
   use channel_grid
   use channel_state
-  use channel_equations, only: buildrhs
   use spectral_products, only: build_products
   use mpi_transpose
   use roctx, only: roctxPush, roctxPop
@@ -28,6 +29,17 @@ module channel_transforms
   use fft_kinds, only: fk
 
   IMPLICIT NONE
+
+  ! The right-hand-side builder transform_back_and_build_rhs calls once per
+  ! product: component is the product number (build_products' m) and from the
+  ! VVdz buffer that holds its transform.
+  abstract interface
+    subroutine rhs_builder(ODE, component, from)
+      import :: C_DOUBLE, C_INT
+      real(C_DOUBLE), intent(in) :: ODE(1:3)
+      integer(C_INT), intent(in) :: component, from
+    end subroutine rhs_builder
+  end interface
 
 CONTAINS
 
@@ -169,10 +181,11 @@ CONTAINS
     END DO
   END SUBROUTINE transform_to_physical
 
-  SUBROUTINE transform_back_and_build_rhs(ODE)
+  SUBROUTINE transform_back_and_build_rhs(ODE, buildrhs)
     IMPLICIT NONE
     integer(C_INT) ::  m, mm1, to, from
     real(C_DOUBLE), intent(in) :: ODE(1:3)
+    procedure(rhs_builder) :: buildrhs
     type(MPI_Request), dimension(:) :: requests(6 + 3*nPhi)
     ! Reverse pass to build rVVdx
     DO m = 1, MERGE(6 + 3*nPhi + 1, 6 + 3*nPhi, overlapping)

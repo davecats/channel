@@ -272,6 +272,7 @@ USE pressure_output, only: init_pressure_output, free_pressure_output, get_press
   SUBROUTINE timeloop()
     USE case_setup
     USE channel_transforms, only: transform_to_physical, transform_back_and_build_rhs, compute_cfl
+    USE channel_equations, only: buildrhs
     USE convvelo, only: advance_convvelo_runtime
     USE emu_round
     USE mpi_f08, only: MPI_Wtime
@@ -325,7 +326,7 @@ USE pressure_output, only: init_pressure_output, free_pressure_output, get_press
         call roctxPop("buildrhs_prepare")
 
         call roctxPush("transform_back_and_build_rhs")
-        CALL transform_back_and_build_rhs(RK_rai(:, i))
+        CALL transform_back_and_build_rhs(RK_rai(:, i), buildrhs)
         call roctxPop("transform_back_and_build_rhs")
 #ifndef CHANNEL_SINGLE
         if (emu_oldrhs) call emu_round_array(oldrhs)
