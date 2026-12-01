@@ -43,7 +43,7 @@ module pipe_linsolve
   private
 
   public :: pipe_linsolve_run, pipe_linsolve_free, NV, BW, PP, PU, PV, PW
-  public :: ucorrA, ucorrAbc, ucorr_row0
+  public :: ucorrA, ucorrAbc, ucorr_row0, ldiv_step1, ldiv_step2
 
   integer, parameter :: NV = 4, BW = 2*NV - 1
   integer, parameter :: PP = 0, PU = 1, PV = 2, PW = 3
