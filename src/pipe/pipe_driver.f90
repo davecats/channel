@@ -12,7 +12,8 @@
 ! fluctuations, CFL*deltat, deltat), adapts deltat when cflmax is set, and
 ! writes vfield<n>.dat whenever time crosses a multiple of dt_field.
 !
-! One rank in y for now; several ranks in x/z use channel's transposes.
+! Ranks in y: CHANNEL_NPY, split by CHANNEL_PIPE_YSPLIT (pipe_ysplit_rows);
+! the ranks of a y slab share x through channel's transposes.
 module pipe_driver
 
   use, intrinsic :: iso_c_binding
@@ -27,7 +28,7 @@ module pipe_driver
   use pipe_flowrate
   use pipe_rhs
   use mpi_transpose, only: init_MPI, free_MPI
-  use env_options, only: env_int
+  use env_options, only: env_int, env_text
   use ffts
 
   implicit none
@@ -48,7 +49,10 @@ contains
     type(pipe_deck) :: deck
     complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
     character(len=:), allocatable :: restart
-    integer :: ierr, npy_env, iy
+    integer :: ierr, iy
+    integer(C_INT) :: npy_env
+    integer(C_INT), allocatable :: yfirst(:)
+    character(len=256) :: ysplit
 
     call MPI_Init(ierr)
     call MPI_Comm_rank(MPI_COMM_WORLD, iproc, ierr)
@@ -66,11 +70,13 @@ contains
     call pipe_transform_sizes()
     if (.not. env_int('CHANNEL_NPY', npy_env)) npy_env = 1
     overlapping = .false.
-    call init_MPI(nx + 1, nz, ny, nzd, nPhi, overlapping, npy_env)
-    if (npy_grid /= 1) then
-      if (has_terminal) print *, 'ERROR: the pipe runs with one rank in y so far (CHANNEL_NPY=1)'
-      call MPI_Abort(MPI_COMM_WORLD, 1, ierr)
-    end if
+    ! the y split: CHANNEL_PIPE_YSPLIT = uniform (default), fft, or a list of
+    ! the first rows of y ranks 1..npy-1
+    if (.not. env_text('CHANNEL_PIPE_YSPLIT', ysplit)) ysplit = 'uniform'
+    allocate (yfirst(0:npy_env))
+    call pipe_ysplit_rows(trim(ysplit), npy_env, yfirst)
+    call init_MPI(nx + 1, nz, ny, nzd, nPhi, overlapping, npy_env, y_first_rows=yfirst)
+    call pipe_set_ownership()
     allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3))
     V = 0
     call pipe_setup_derivatives()
@@ -85,7 +91,7 @@ contains
       call pipe_scatter(G)
       deallocate (G)
     else if (has_average) then
-      do iy = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+      do iy = max(py_lo - 1, 0), min(py_hi + 1, ny - 1)
         V(iy, 0, 0, 3) = 1.0d0
       end do
     end if
@@ -138,7 +144,7 @@ contains
 
     allocate (slice_en(0:ny), umean(0:ny))
     slice_en = 0.0d0; umean = 0.0d0
-    do iy = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+    do iy = py_lo, min(py_hi, ny - 1)
       s = 0.0d0
       do ix = nx0, nxN
         do iz = -nz, nz
@@ -153,7 +159,11 @@ contains
     en = pipe_yz_integr(slice_en)
     call MPI_Allreduce(cfl, cflm, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
     cfl = 0.0d0
-    if (has_average) umean = dreal(V(0:ny, 0, 0, 1))
+    if (has_average) then
+      do iy = py_lo, merge(ny, py_hi, py_last)
+        umean(iy) = dreal(V(iy, 0, 0, 1))
+      end do
+    end if
     call MPI_Allreduce(MPI_IN_PLACE, umean, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
     if (abs(cflmax) > 1.0d-15) deltat = cflmax/cflm
     if (has_terminal) then

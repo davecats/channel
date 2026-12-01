@@ -47,6 +47,12 @@ module pipe_grid
   real(C_DOUBLE), allocatable, save :: rinv(:)
   !$omp declare target(rinv)
 
+  ! The rows this rank owns in y: py_lo..py_hi (channel_grid's ny0..nyN, plus
+  ! the axis row 0 on the first y rank; the wall row ny belongs to the last y
+  ! rank as a known boundary value).  Set by pipe_set_ownership.
+  integer(C_INT), save :: py_lo = 0, py_hi = -1
+  logical, save :: py_first = .true., py_last = .true.
+
   ! Physical parameters of the deck that the channel modules have no name for.
   real(C_DOUBLE), save :: u_conv = 0.0d0
 

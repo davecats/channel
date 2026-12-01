@@ -20,7 +20,8 @@ module pipe_setup
   private
 
   public :: pipe_deck, read_cyl_in, deck_value, normalize_deck, fft_fit, pipe_default_grid, &
-            pipe_transform_sizes, pipe_setup_derivatives, pipe_set_rinv
+            pipe_transform_sizes, pipe_setup_derivatives, pipe_set_rinv, pipe_set_ownership, &
+            pipe_ysplit_rows
 
   ! What the deck says beyond the names channel_state already has
   ! (ni, meanpx, meanflowx, deltat, cflmax, t_max, dt_field, time_from_restart).
@@ -317,6 +318,70 @@ contains
     dc(:, 0, :) = dc4(:, 0, :); dc(:, 1, :) = dc4(:, 0, :)
     dc(:, 2, :) = dc4(:, 1, :); dc(:, 3, :) = dc4(:, 1, :)
   end subroutine pipe_setup_derivatives
+
+  ! py_lo, py_hi, py_first, py_last from the decomposition (ny0, nyN, ipy).
+  subroutine pipe_set_ownership()
+    py_first = (ipy == 0)
+    py_last = (ipy == npy_grid - 1)
+    py_lo = merge(0, ny0, py_first)
+    py_hi = nyN
+    if (py_hi < py_lo + 1 .and. npy_grid > 1) then
+      print *, 'ERROR: y rank ', ipy, ' owns fewer than two rows (', py_lo, '..', py_hi, ')'
+      error stop 1
+    end if
+  end subroutine pipe_set_ownership
+
+  ! First interior row of each y rank (first(0:npy), first(npy) = ny) for a
+  ! split of the interior rows 1..ny-1 by
+  !   'uniform'  equal numbers of rows,
+  !   'fft'      equal azimuthal-plus-axial FFT work, dns-pipe's procfun
+  !              nxd nzd(iy) (log nxd + log nzd(iy)), as dns-pipe splits its slabs,
+  !   a list     the first rows of ranks 1..npy-1, e.g. "9,15,19".
+  ! Every rank keeps at least two rows.
+  subroutine pipe_ysplit_rows(how, np, first)
+    character(len=*), intent(in) :: how
+    integer(C_INT), intent(in) :: np
+    integer(C_INT), intent(out) :: first(0:np)
+    real(C_DOUBLE), allocatable :: w(:)
+    real(C_DOUBLE) :: total, acc
+    integer(C_INT) :: k, iy, io
+    first(0) = 1; first(np) = ny
+    select case (trim(how))
+    case ('', 'uniform')
+      do k = 1, np - 1
+        first(k) = 1 + k*(ny - 1)/np
+      end do
+    case ('fft')
+      allocate (w(0:ny - 1))
+      do iy = 0, ny - 1
+        w(iy) = real(nxd, C_DOUBLE)*real(nzdy(iy), C_DOUBLE)*(log(real(nxd, C_DOUBLE)) + log(real(nzdy(iy), C_DOUBLE)))
+      end do
+      total = sum(w)
+      acc = 0.0d0
+      k = 1
+      do iy = 0, ny - 1
+        acc = acc + w(iy)
+        do while (k < np)
+          if (acc < total*k/np) exit
+          first(k) = iy + 1
+          k = k + 1
+        end do
+      end do
+    case default
+      read (how, *, iostat=io) first(1:np - 1)
+      if (io /= 0) then
+        print *, 'ERROR: CHANNEL_PIPE_YSPLIT = "', trim(how), '": uniform, fft or ', np - 1, ' first rows'
+        error stop 1
+      end if
+    end select
+    do k = 1, np
+      first(k) = max(first(k), first(k - 1) + 2)
+    end do
+    if (first(np) > ny) then
+      print *, 'ERROR: y split ', first, ' leaves a rank fewer than two rows'
+      error stop 1
+    end if
+  end subroutine pipe_ysplit_rows
 
   subroutine pipe_set_rinv()
     integer(C_INT) :: iy

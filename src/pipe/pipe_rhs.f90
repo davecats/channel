@@ -138,14 +138,14 @@ contains
     call pipe_compute_cfl()
   end subroutine pipe_start_cfl
 
-  ! max over the radii 0..ny-1 of |u|/dx + |v|/dy + |w|/(r dz), each maximum
+  ! max over the own radii (of 0..ny-1) of |u|/dx + |v|/dy + |w|/(r dz), each maximum
   ! taken separately over the plane, on the odd x points only (dns-pipe reads
   ! the imaginary halves of its packed real transform), rVVdx in physical space.
   subroutine pipe_compute_cfl()
     real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw
     integer(C_INT) :: i, j, k
     dx = PI/(alfa0*nxd)
-    do i = max(ny0 - 2, 0), min(nyN + 2, ny - 1)
+    do i = py_lo, min(py_hi, ny - 1)
       dyl = y(i + 1) - y(i)
       dzl = 2*PI/max(1, nzdy(i))
       rad = 0.5d0*(y(i + 1) + y(i))
@@ -227,7 +227,7 @@ contains
     if (component == 6) call explicit_rhs(ODE)
   end subroutine pipe_stash_product
 
-  ! prhs and pold of the rows iy0(m)+1..ny-1 (zero on and below iy0).
+  ! prhs and pold of the own rows above iy0(m) (zero on and below iy0).
   subroutine explicit_rhs(ODE)
     real(C_DOUBLE), intent(in) :: ODE(1:3)
     complex(C_DOUBLE_COMPLEX), parameter :: I1 = (0.0d0, 1.0d0)
@@ -239,7 +239,7 @@ contains
       alpha = alfa0*ix
       do iz = -nz, nz
         rm = real(iz, C_DOUBLE)
-        do iy = ny0 - 2, min(nyN + 2, ny - 1)
+        do iy = py_lo, min(py_hi, ny - 1)
           if (iy <= iy0(iz)) then
             prhs(iy, iz, ix, :) = 0
             cycle

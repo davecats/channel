@@ -195,13 +195,14 @@ contains
     end subroutine scatter_into
   end subroutine pipe_scatter
 
-  ! This rank's part of V into a global field (other entries untouched).
+  ! The rows this rank owns (py_lo..py_hi, and the wall row on the last y rank)
+  ! of V into a global field; other entries untouched.
   subroutine pipe_gather_local(G)
     complex(C_DOUBLE_COMPLEX), intent(inout) :: G(0:, 0:, -nz:, :)
     integer :: iy, ix, iz
     do ix = nx0, nxN
       do iz = -nz, nz
-        do iy = max(ny0 - 1, iy0(iz)), min(nyN + 1, ny)
+        do iy = max(py_lo, iy0(iz)), merge(ny, py_hi, py_last)
           G(iy, ix, iz, 1:3) = V(iy, iz, ix, 1:3)
         end do
       end do
