@@ -145,9 +145,9 @@ channel_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
 # Another set of equations (the pipe target) links spectral_core alone; that
 # spectral_core links nothing above it is what keeps the layering honest.
 #
-# Every target_* setting below is applied to both libraries (foreach over
-# CHANNEL_CORE_LIBS), so the two always compile with the same definitions,
-# include paths and libraries, PRIVATE ones included.
+# Every target_* setting below is applied to all core libraries (foreach over
+# CHANNEL_CORE_LIBS, which includes pipe_core), so they always compile with the
+# same definitions, include paths and libraries, PRIVATE ones included.
 #
 # Grouped by layer, in the order the layers stack.  CMake resolves Fortran
 # module dependencies itself, so this order is for the reader.
@@ -192,7 +192,16 @@ add_library(channel_core
     ${CHANNEL_SOURCE_DIR}/run/driver.f90
 )
 target_link_libraries(channel_core PUBLIC spectral_core)
-set(CHANNEL_CORE_LIBS spectral_core channel_core)
+
+# The pipe target: dns-pipe's discretisation (coupled p, u, v, w in cylindrical
+# coordinates, see src/pipe) on spectral_core, without the channel physics.
+add_library(pipe_core
+    ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
+    ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
+    ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
+)
+target_link_libraries(pipe_core PUBLIC spectral_core)
+set(CHANNEL_CORE_LIBS spectral_core channel_core pipe_core)
 
 foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
     target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/util")
@@ -331,6 +340,7 @@ target_link_libraries(test_scalar_neumann PRIVATE channel_core)
 # Add a CTest target
 enable_testing()
 include(cmake/tests.cmake)
+include(cmake/pipe.cmake)
 
 # --------------------------------------------------------------------
 # Compiler flags
