@@ -14,14 +14,15 @@
 !
 ! Everything the header needs beyond the grid (ni, time) is passed in rather
 ! than read from the DNS state module, so that this module sits below it and
-! the dependency runs one way.
+! the dependency runs one way.  For the same reason a missing file is reported
+! to the caller (found = .false.), which decides what field to start from: that
+! is a physics choice (initial_condition), and this module knows no physics.
 module restart_io
 
   use, intrinsic :: iso_c_binding
   use channel_grid
   use roctx, only: roctxPush, roctxPop
   use mpi_transpose, only: vel_read_type, vel_field_type, writeview_type, owned2write_type
-  use initial_condition, only: generate_initial_field
   use mpi_f08
 
   implicit none
@@ -31,13 +32,13 @@ module restart_io
 
 contains
 
-  ! Reads a restart file into R, or fills R with a perturbed laminar profile
-  ! when the file is absent.  time is taken from the file header.
-  SUBROUTINE restart_read(filename, R, ni, time, perturbation_amplitude, seed)
+  ! Reads a restart file into R; time is taken from the file header.  found is
+  ! .false. if the file is absent, and R and time are then left untouched.
+  SUBROUTINE restart_read(filename, R, ni, time, found)
     IMPLICIT NONE
-    real(C_DOUBLE), intent(in) :: ni, perturbation_amplitude
-    integer(C_INT), intent(in) :: seed
+    real(C_DOUBLE), intent(in) :: ni
     real(C_DOUBLE), intent(inout) :: time
+    logical, intent(out) :: found
     complex(C_DOUBLE_COMPLEX), intent(INOUT) :: R(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3 + nPhi)
     character(len=*), intent(IN) :: filename
     integer(C_SIZE_T) :: io
@@ -48,6 +49,7 @@ contains
     TYPE(MPI_File) :: fh
 
     OPEN (UNIT=120, FILE=TRIM(filename), access="stream", status="old", action="read", iostat=io)
+    found = (io == 0)
     IF (io == 0) THEN
       if (has_terminal) print *, "Reading from file "//filename
       READ (120, POS=1) r_nx, r_ny, r_nz, r_alfa0, r_beta0, r_ni, r_a, r_ymin, r_ymax, time
@@ -94,8 +96,6 @@ contains
       call MPI_file_close(fh)
     ELSE
       IF (has_terminal) PRINT *, "Restart file "//filename//" not found"
-      ! What that field is is a physics choice, and lives in physics/.
-      call generate_initial_field(R, perturbation_amplitude, seed)
     END IF
     CLOSE (120)
   END SUBROUTINE restart_read

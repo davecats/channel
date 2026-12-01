@@ -40,6 +40,7 @@ MODULE case_setup
   USE channel_bcs
   USE runtime_diagnostics
   USE restart_io, ONLY: restart_read, restart_write
+  USE initial_condition, ONLY: generate_initial_field
   USE mpi_transpose
   USE roctx, only: roctxPush, roctxPop
   USE ffts
@@ -372,7 +373,12 @@ CONTAINS
     complex(C_DOUBLE_COMPLEX), intent(INOUT) :: R(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3 + nPhi)
     character(len=*), intent(IN) :: filename
 
-    call restart_read(filename, R, ni, time, perturbation_amplitude, initial_seed)
+    logical :: found
+
+    call restart_read(filename, R, ni, time, found)
+    ! No restart file: what field to start from is a physics choice, and lives
+    ! in physics/initial_condition.
+    if (.not. found) call generate_initial_field(R, perturbation_amplitude, initial_seed)
   END SUBROUTINE read_restart_file
 
   SUBROUTINE save_restart_file(filename, R)

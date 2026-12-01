@@ -9,10 +9,10 @@
 ! alternatives -- so the one place a user would look for it was the one place
 ! it was not.
 !
-! generate_initial_field is called by restart_read when the file is absent.  It
-! writes the spectral field directly: the mean mode (iz = 0, ix = 0) carries
-! the base profile, and every mode gets a small random phase perturbation to
-! seed the transition.
+! generate_initial_field is called by case_setup when restart_read finds no
+! file.  It writes the spectral field directly: the mean mode (iz = 0, ix = 0)
+! carries the base profile, and every mode gets a small random phase
+! perturbation to seed the transition.
 !
 ! CAUTION -- the base profile below is written for a channel of height 2.
 ! `3*0.5*y*(2 - y)` is the parabolic profile with unit bulk velocity over
