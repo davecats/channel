@@ -20,7 +20,8 @@ module channel_transforms
   use, intrinsic :: iso_c_binding
   use channel_grid
   use channel_state
-  use channel_equations, only: build_products, buildrhs
+  use channel_equations, only: buildrhs
+  use spectral_products, only: build_products
   use mpi_transpose
   use roctx, only: roctxPush, roctxPop
   use ffts

@@ -162,6 +162,7 @@ add_library(channel_core
     # everything expanded from .fypp
     ${CHANNEL_GENERATED_SOURCES}
     # numerics/ and run/ entries that sit above the generated sources
+    ${CHANNEL_SOURCE_DIR}/numerics/spectral_products.f90
     ${CHANNEL_SOURCE_DIR}/numerics/channel_transforms.f90
     ${CHANNEL_SOURCE_DIR}/run/driver.f90
 )
