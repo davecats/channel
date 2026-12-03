@@ -14,7 +14,6 @@ program test_pipe_buildrhs
   use pipe_fields
   use pipe_rhs
   use pipe_test_utils
-  use ffts, only: init_fft
   implicit none
   complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :), Gref(:, :, :, :), Gout(:, :, :, :)
   character(len=4096) :: dir
@@ -24,7 +23,6 @@ program test_pipe_buildrhs
   nfail = 0
   call get_command_argument(1, dir)
   call setup_from_reference_deck(trim(dir), G)
-  call init_fft(nxd, nxB, nzd, nzB, nPhi, overlapping)
   call pipe_rhs_init()
   do isub = 1, 3
     write (k, '(I1)') isub

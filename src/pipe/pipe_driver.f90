@@ -81,9 +81,6 @@ contains
     V = 0
     call pipe_setup_derivatives()
     call pipe_set_rinv()
-#if defined(HAVE_FFTW) && !defined(HAVE_CUDA) && !defined(HAVE_HIP)
-    call init_fft(nxd, nxB, nzd, nzB, nPhi, overlapping)
-#endif
     call pipe_rhs_init()
 
     if (len(restart) > 0) then

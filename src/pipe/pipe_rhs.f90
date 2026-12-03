@@ -67,7 +67,8 @@ contains
     pipe_rk_implicit = RK_A(k)/60.0d0*deltat
   end function pipe_rk_implicit
 
-  ! After ffts' init_fft (buffers) and the grid: prhs, pold, the stash, the plans.
+  ! After the grid and the decomposition: the transform buffers (ffts), prhs,
+  ! pold, the stash, the plans.
   subroutine pipe_rhs_init()
 #if defined(HAVE_FFTW) && !defined(HAVE_CUDA) && !defined(HAVE_HIP)
     integer(C_INT) :: i, k, nsizes, sizes(64), n(1), emb(1)
@@ -79,6 +80,7 @@ contains
     if (.not. allocated(rhs_stash)) call spectral_products_allocate()
     factor = 1.0d0/(2.0d0*nxd*nzd)
 #if defined(HAVE_FFTW) && !defined(HAVE_CUDA) && !defined(HAVE_HIP)
+    call init_fft(nxd, nxB, nzd, nzB, nPhi, overlapping)
     nsizes = 0
     allocate (zplan_of_y(fft_y0:fft_yN))
     do i = fft_y0, fft_yN
