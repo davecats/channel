@@ -43,6 +43,7 @@ module pipe_rhs
   use spectral_products, only: rhs_stash, spectral_products_allocate
   use channel_transforms, only: transform_to_physical, transform_back_and_build_rhs
   use ffts
+  use fft_kinds, only: fk
 #if defined(HAVE_HIP)
   use byte_workspace, only: workspace_reserve
 #endif
@@ -155,27 +156,34 @@ contains
     end do
   end subroutine make_zplans
 
+  ! The address the plans run on is taken as ffts does: from a dummy argument
+  ! with the target attribute, not from the module pointer VVdz (CCE gives a
+  ! wrong address for use_device_addr on the pointer itself).
   subroutine ztransform(buf, forward)
-    use hipfort
-    use hipfort_hipfft
     integer(C_INT), intent(in) :: buf
     logical, intent(in) :: forward
+    call ztransform_buffer(VVdz(:, :, :, buf), forward)
+  end subroutine ztransform
+
+  subroutine ztransform_buffer(x, forward)
+    use hipfort
+    use hipfort_hipfft
+    complex(fk), intent(inout), target :: x(:, :, ny0 - 2:)
+    logical, intent(in) :: forward
     integer(C_INT) :: g, istat
-    !$omp target data use_device_addr(VVdz)
+    !$omp target data use_device_addr(x)
     istat = hipStreamSynchronize(c_null_ptr)
     do g = 1, size(grp_y0)
       if (forward) then
-        istat = PIPE_HIPFFT_EXEC(zplan_f(g), c_loc(VVdz(1, 1, grp_y0(g), buf)), c_loc(VVdz(1, 1, grp_y0(g), buf)), &
-                                 HIPFFT_FORWARD)
+        istat = PIPE_HIPFFT_EXEC(zplan_f(g), c_loc(x(1, 1, grp_y0(g))), c_loc(x(1, 1, grp_y0(g))), HIPFFT_FORWARD)
       else
-        istat = PIPE_HIPFFT_EXEC(zplan_b(g), c_loc(VVdz(1, 1, grp_y0(g), buf)), c_loc(VVdz(1, 1, grp_y0(g), buf)), &
-                                 HIPFFT_BACKWARD)
+        istat = PIPE_HIPFFT_EXEC(zplan_b(g), c_loc(x(1, 1, grp_y0(g))), c_loc(x(1, 1, grp_y0(g))), HIPFFT_BACKWARD)
       end if
       if (istat /= 0) print *, 'pipe_rhs: hipfftExec failed', istat
     end do
     istat = hipStreamSynchronize(c_null_ptr)
     !$omp end target data
-  end subroutine ztransform
+  end subroutine ztransform_buffer
 
   subroutine destroy_zplans()
     use hipfort_hipfft
