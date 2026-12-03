@@ -310,19 +310,21 @@ contains
   ! in physical space.  One thread per radius.
   subroutine pipe_compute_cfl()
     real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw
-    integer(C_INT) :: i, j, k, lo, hi
+    integer(C_INT) :: i, j, k, lo, hi, l_nz0, l_nzB, l_nxd
+    ! module scalars as locals in the clauses, as channel's kernels do
     dx = PI/(alfa0*nxd)
     lo = py_lo; hi = min(py_hi, ny - 1)
+    l_nz0 = nz0; l_nzB = nzB; l_nxd = nxd
     !$omp target teams distribute parallel do default(none) reduction(max:cfl) &
-    !$omp shared(rVVdx, y, nzdy, nz0, nzB, nxd, lo, hi, dx) private(i, j, k, dyl, dzl, rad, mu, mv, mw)
+    !$omp shared(rVVdx, y, nzdy, l_nz0, l_nzB, l_nxd, lo, hi, dx) private(i, j, k, dyl, dzl, rad, mu, mv, mw)
     do i = lo, hi
       dyl = y(i + 1) - y(i)
       dzl = 2*PI/max(1, nzdy(i))
       rad = 0.5d0*(y(i + 1) + y(i))
       mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
-      do j = 1, nzB
-        if (nz0 + j - 1 >= nzdy(i)) cycle
-        do k = 2, 2*nxd, 2
+      do j = 1, l_nzB
+        if (l_nz0 + j - 1 >= nzdy(i)) cycle
+        do k = 2, 2*l_nxd, 2
           mu = max(mu, abs(real(rVVdx(k, j, i, 1), C_DOUBLE)))
           mv = max(mv, abs(real(rVVdx(k, j, i, 2), C_DOUBLE)))
           mw = max(mw, abs(real(rVVdx(k, j, i, 3), C_DOUBLE)))
@@ -337,20 +339,22 @@ contains
   ! then to physical space in z.
   subroutine pipe_assemble(m, to)
     integer(C_INT), intent(in) :: m, to
-    integer(C_INT) :: i, j, k, n, mm, iz
+    integer(C_INT) :: i, j, k, n, mm, iz, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to
+    ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
+    y_first = fft_y0; y_last = fft_yN; l_nxB = nxB; l_nzd = nzd; l_nx0 = nx0; l_m = m; l_to = to
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(VVdz, V, nzdy, mmaxy, fft_y0, fft_yN, nxB, nzd, nx0, m, to) private(i, j, k, n, mm, iz)
-    do i = fft_y0, fft_yN
-      do j = 1, nxB
-        do k = 1, nzd
+    !$omp shared(VVdz, V, nzdy, mmaxy, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to) private(i, j, k, n, mm, iz)
+    do i = y_first, y_last
+      do j = 1, l_nxB
+        do k = 1, l_nzd
           n = nzdy(i); mm = mmaxy(i)
           if (k - 1 <= mm) then
-            VVdz(k, j, i, to) = V(i, k - 1, nx0 + j - 1, m)
+            VVdz(k, j, i, l_to) = V(i, k - 1, l_nx0 + j - 1, l_m)
           else if (k <= n .and. k - 1 - n >= -mm) then
             iz = k - 1 - n
-            VVdz(k, j, i, to) = V(i, iz, nx0 + j - 1, m)
+            VVdz(k, j, i, l_to) = V(i, iz, l_nx0 + j - 1, l_m)
           else
-            VVdz(k, j, i, to) = 0
+            VVdz(k, j, i, l_to) = 0
           end if
         end do
       end do
@@ -370,20 +374,23 @@ contains
   subroutine pipe_stash_product(ODE, component, from)
     real(C_DOUBLE), intent(in) :: ODE(1:3)
     integer(C_INT), intent(in) :: component, from
-    integer(C_INT) :: i, ix, iz, k
+    integer(C_INT) :: i, ix, iz, k, y_first, y_last, l_nx0, l_nxN, l_nz, l_nzd, l_c, l_from
     real(C_DOUBLE) :: scale
+    ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
+    y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz; l_nzd = nzd
+    l_c = component; l_from = from
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, nx0, nxN, nz, nzd, fft_y0, fft_yN, component, from) &
+    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from) &
     !$omp private(i, ix, iz, k, scale)
-    do ix = nx0, nxN
-      do iz = -nz, nz
-        do i = fft_y0, fft_yN
+    do ix = l_nx0, l_nxN
+      do iz = -l_nz, l_nz
+        do i = y_first, y_last
           if (abs(iz) > mmaxy(i)) then
-            rhs_stash(i, iz, ix, component) = 0
+            rhs_stash(i, iz, ix, l_c) = 0
           else
-            scale = real(nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
+            scale = real(l_nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
             k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
-            rhs_stash(i, iz, ix, component) = VVdz(k, ix - nx0 + 1, i, from)*scale
+            rhs_stash(i, iz, ix, l_c) = VVdz(k, ix - l_nx0 + 1, i, l_from)*scale
           end if
         end do
       end do
@@ -398,17 +405,21 @@ contains
     complex(C_DOUBLE_COMPLEX) :: u, iv, w, uu, vv, ww, uv, vw, uw
     complex(C_DOUBLE_COMPLEX) :: d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw
     real(C_DOUBLE) :: alpha, rm, d0, d1, drd, r, ri, lapl
-    integer(C_INT) :: ix, iz, iy, j, lo, hi
+    integer(C_INT) :: ix, iz, iy, j, lo, hi, l_nx0, l_nxN, l_nz
+    real(C_DOUBLE) :: l_alfa0, l_ni, l_meanpx, l_dt, l_o1, l_o2, l_o3
+    ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
     lo = py_lo; hi = min(py_hi, ny - 1)
+    l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    l_alfa0 = alfa0; l_ni = ni; l_meanpx = meanpx; l_dt = deltat; l_o1 = o1; l_o2 = o2; l_o3 = o3
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(prhs, pold, V, rhs_stash, pder, y, rinv, iy0, nx0, nxN, nz, lo, hi, alfa0, ni, meanpx, deltat, &
-    !$omp        o1, o2, o3) &
+    !$omp shared(prhs, pold, V, rhs_stash, pder, y, rinv, iy0, l_nx0, l_nxN, l_nz, lo, hi, l_alfa0, l_ni, &
+    !$omp        l_meanpx, l_dt, l_o1, l_o2, l_o3) &
     !$omp private(ix, iz, iy, j, alpha, rm, d0, d1, drd, r, ri, lapl, u, iv, w, uu, vv, ww, uv, vw, uw, &
     !$omp         d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw)
-    do ix = nx0, nxN
-      do iz = -nz, nz
+    do ix = l_nx0, l_nxN
+      do iz = -l_nz, l_nz
         do iy = lo, hi
-          alpha = alfa0*ix
+          alpha = l_alfa0*ix
           rm = real(iz, C_DOUBLE)
           if (iy <= iy0(iz)) then
             prhs(iy, iz, ix, 1) = 0; prhs(iy, iz, ix, 2) = 0; prhs(iy, iz, ix, 3) = 0
@@ -424,20 +435,20 @@ contains
             vw = rhs_stash(iy + j, iz, ix, 5); uw = rhs_stash(iy + j, iz, ix, 6)
             lapl = drd - d0*(alpha**2*r + rm**2*ri)
             d0vu = d0vu + d0*r*u; d0vv = d0vv + d0*r*iv; d0vw = d0vw + d0*r*w
-            imu = imu + ni*lapl*u
-            imv = imv + ni*((lapl - d0*ri)*iv + 2*rm*d0*ri*w)
-            imw = imw + ni*((lapl - d0*ri)*w + 2*rm*d0*ri*iv)
+            imu = imu + l_ni*lapl*u
+            imv = imv + l_ni*((lapl - d0*ri)*iv + 2*rm*d0*ri*w)
+            imw = imw + l_ni*((lapl - d0*ri)*w + 2*rm*d0*ri*iv)
             exu = exu + (-I1*alpha*d0*r*uu - d1*r*uv - I1*rm*d0*uw)
             exv = exv + I1*(-I1*alpha*d0*r*uv - d1*r*vv - I1*rm*d0*vw + d0*ww)
             exw = exw + (-I1*alpha*d0*r*uw - (d1*r + d0)*vw - I1*rm*d0*ww)
-            if (ix == 0 .and. iz == 0) exu = exu + d0*r*meanpx
+            if (ix == 0 .and. iz == 0) exu = exu + d0*r*l_meanpx
           end do
-          prhs(iy, iz, ix, 1) = d0vu + deltat*(o1*imu + o2*exu - pold(iy, iz, ix, 1))/60.0d0
-          prhs(iy, iz, ix, 2) = d0vv + deltat*(o1*imv + o2*exv - pold(iy, iz, ix, 2))/60.0d0
-          prhs(iy, iz, ix, 3) = d0vw + deltat*(o1*imw + o2*exw - pold(iy, iz, ix, 3))/60.0d0
-          pold(iy, iz, ix, 1) = o3*exu
-          pold(iy, iz, ix, 2) = o3*exv
-          pold(iy, iz, ix, 3) = o3*exw
+          prhs(iy, iz, ix, 1) = d0vu + l_dt*(l_o1*imu + l_o2*exu - pold(iy, iz, ix, 1))/60.0d0
+          prhs(iy, iz, ix, 2) = d0vv + l_dt*(l_o1*imv + l_o2*exv - pold(iy, iz, ix, 2))/60.0d0
+          prhs(iy, iz, ix, 3) = d0vw + l_dt*(l_o1*imw + l_o2*exw - pold(iy, iz, ix, 3))/60.0d0
+          pold(iy, iz, ix, 1) = l_o3*exu
+          pold(iy, iz, ix, 2) = l_o3*exv
+          pold(iy, iz, ix, 3) = l_o3*exw
         end do
       end do
     end do
