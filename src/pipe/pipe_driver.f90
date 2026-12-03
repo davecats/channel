@@ -36,7 +36,8 @@ module pipe_driver
 
   public :: pipe_initialize, pipe_timeloop, pipe_finalize
 
-  integer, save :: runtime_unit = -1, nfield = 0
+  integer, save :: runtime_unit = 0, nfield = 0
+  logical, save :: runtime_open = .false.     ! newunit numbers are negative
   real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
 
 contains
@@ -103,6 +104,7 @@ contains
         char(9)//'t_max=', t_max, char(9)//'dt_field=', dt_field, char(9)//'u_conv=', u_conv
       write (*, '(A,I0,A,I0)') 'nxd=', nxd, char(9)//'nzd(wall)=', nzd
       open (newunit=runtime_unit, file='Runtime.dat', status='replace', action='write')
+      runtime_open = .true.
     end if
 
     ! the CFL number of the start field, as the initial convolutions do
@@ -125,7 +127,8 @@ contains
 
   subroutine pipe_finalize()
     integer :: ierr
-    if (runtime_unit >= 0) close (runtime_unit)
+    if (runtime_open) close (runtime_unit)
+    runtime_open = .false.
     call pipe_rhs_free()
     call pipe_linsolve_free()
     call MPI_Finalize(ierr)
