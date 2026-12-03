@@ -93,6 +93,7 @@ contains
     prhs = 0; pold = 0
     if (.not. allocated(rhs_stash)) call spectral_products_allocate()
     factor = 1.0d0/(2.0d0*nxd*nzd)
+    !$omp target update to(ny)
     !$omp target enter data map(to: V, prhs, pold, y, iy0, nzdy, mmaxy, pder, rinv)
 
 #if defined(HAVE_HIP)

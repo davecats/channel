@@ -122,6 +122,8 @@ contains
     nz0 = 0; nzN = nzd - 1; nzB = nzd
     has_terminal = .true.; has_average = .true.
     fft_transpose_is_local = .true.; overlapping = .false.
+    ! the device copies of channel_grid's declare-target scalars, as init_MPI updates them
+    !$omp target update to(npy_grid, npxz, ipy, ipxz, nx0, nxN, nxB, nz0, nzN, nzB, ny0, nyN)
     call pipe_set_ownership()
     if (allocated(V)) deallocate (V)
     allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3 + nPhi))
