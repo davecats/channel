@@ -14,8 +14,9 @@
 ! resolution is truncated towards the axis.  Row iy0(m) carries the axis
 ! closure (dc), the equations start at iy0(m) + 1.
 !
-! Declarations only and no `use` (see channel_state): the arrays are read
-! inside target regions.
+! Declarations only and no `use` (see channel_state).  The arrays the kernels
+! read are put on the device by pipe_rhs_init (enter data), as channel does
+! with its own allocatable tables.
 module pipe_grid
 
   use, intrinsic :: iso_c_binding
@@ -29,7 +30,6 @@ module pipe_grid
   integer(C_INT), allocatable, save :: nzdy(:)
   ! The largest azimuthal mode present at radius iy (iy = -1..ny+1).
   integer(C_INT), allocatable, save :: mmaxy(:)
-  !$omp declare target(iy0, nzdy, mmaxy)
 
   ! The three-point compact stencils of dns-pipe, per row iy = 1..ny-1 and
   ! offset j = -1..1:  pder(iy, 0, j) = d0 (the weighting of every equation),
@@ -41,11 +41,9 @@ module pipe_grid
   ! Axis closure: sum_j dc(|m|, ieq, j) f(iy0(m) + j) = 0, j = 0..2, for
   ! ieq = 0..3 = p, u, v, w.
   real(C_DOUBLE), allocatable, save :: dc(:, :, :)
-  !$omp declare target(pder, d10, d1n, dc)
 
   ! 1/r per row (0 on the axis), for iy = -1..ny+1.
   real(C_DOUBLE), allocatable, save :: rinv(:)
-  !$omp declare target(rinv)
 
   ! The rows this rank owns in y: py_lo..py_hi (channel_grid's ny0..nyN, plus
   ! the axis row 0 on the first y rank; the wall row ny belongs to the last y

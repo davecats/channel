@@ -34,6 +34,7 @@ program test_pipe_buildrhs
       call read_dump_old(trim(dir)//'/old'//km1//'.bin', G)
       call pipe_scatter(G, pold)
     end if
+    call pipe_pold_to_device()
     call pipe_buildrhs(isub)
     allocate (Gout(0:ny, 0:nx, -nz:nz, 3))
     ! the right-hand side on the rows iy0..ny-1 (zero on iy0)
@@ -43,6 +44,7 @@ program test_pipe_buildrhs
     Gref(ny, :, :, :) = 0                    ! the wall row is V there, not a right-hand side
     call compare_fields('buildrhs substep '//k, Gout, Gref, 1.0d-13, nfail)
     Gout = 0
+    call pipe_pold_from_device()
     call gather_rows(pold, Gout)
     call read_dump_old(trim(dir)//'/old'//k//'.bin', Gref)
     call compare_fields('oldrhs substep '//k, Gout, Gref, 1.0d-13, nfail, 1)
