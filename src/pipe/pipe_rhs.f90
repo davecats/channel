@@ -423,9 +423,10 @@ contains
     !$omp target teams distribute parallel do collapse(3) default(none) &
     !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from) &
     !$omp private(i, ix, iz, k, scale)
-    do ix = l_nx0, l_nxN
-      do iz = -l_nz, l_nz
-        do i = y_first, y_last
+    ! iz fastest: VVdz is read along z (a stride of nzd nxB over i would be MBs)
+    do i = y_first, y_last
+      do ix = l_nx0, l_nxN
+        do iz = -l_nz, l_nz
           if (abs(iz) > mmaxy(i)) then
             rhs_stash(i, iz, ix, l_c) = 0
           else
