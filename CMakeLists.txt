@@ -206,12 +206,15 @@ else()
 endif()
 option(CHANNEL_BUILD_PIPE "Build the pipe target (src/pipe)" ${_pipe_default})
 if(CHANNEL_BUILD_PIPE)
+    channel_fypp_generate(PIPE_GENERATED_SOURCES
+        ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.fypp
+    )
     add_library(pipe_core
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_fields.f90
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.f90
+        ${PIPE_GENERATED_SOURCES}
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_flowrate.f90
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_rhs.f90
         ${CHANNEL_SOURCE_DIR}/pipe/pipe_driver.f90

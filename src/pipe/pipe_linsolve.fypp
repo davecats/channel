@@ -1,4 +1,10 @@
 #include "build_options.h"
+#:set NV = 4
+#:set BW = 2*NV - 1
+#:set PP = 0
+#:set PU = 1
+#:set PV = 2
+#:set PW = 3
 
 ! The implicit solve of one Runge-Kutta substep: per Fourier mode (ix, m), the
 ! coupled system for p, u, i*v, w on the rows iy0(m)..ny, a faithful port of
@@ -349,6 +355,9 @@ contains
   ! lower halves (the back substitution and the rank below need nothing
   ! else), the unknowns, the unmodified first node for the rank below, and
   ! the full rows of the mean mode for the flow-rate correction.
+  ! Every loop over the small arrays (nd, cur, wl, xw, xd, Mm, t, tc) is
+  ! unrolled by fypp, so that all their indices are constants and they live
+  ! in registers (amdflang kept them in scratch memory otherwise).
   subroutine factorise_lines(lfirst, llast, lambda)
     integer(C_INT), intent(in) :: lfirst, llast
     real(C_DOUBLE), intent(in) :: lambda
@@ -356,7 +365,7 @@ contains
     real(C_DOUBLE) :: Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
     real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni, tv
     complex(C_DOUBLE_COMPLEX) :: xd(0:NV - 1), xw(BW), tc(0:NV - 1), sc, b
-    integer(C_INT) :: l, q, ib, ix, m, n0, k, j, c, i, o, rv, rk, kk, d, iy, ia, sub, row, oj
+    integer(C_INT) :: l, q, ib, ix, m, n0, o, iy, ia, sub, row
     integer(C_INT) :: l_a, l_b, l_lo, l_hi, l_ny, l_top, l_mean
     logical :: l_last, closure, keepmean
     l_a = lfirst; l_b = llast; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1
@@ -366,7 +375,7 @@ contains
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, prhs, pder, rinv, ucorrAbc, ucw, &
     !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_last, l_alfa0, l_lam, l_ni, l_mean) &
-    !$omp private(l, q, ib, ix, m, n0, k, j, c, i, o, rv, rk, kk, d, iy, ia, sub, row, oj, closure, keepmean, &
+    !$omp private(l, q, ib, ix, m, n0, o, iy, ia, sub, row, closure, keepmean, &
     !$omp         nd, cur, wl, Mm, t, piv, s, dcm, alpha, d0, d1, drd, r, ri, lapl, rm, tv, xd, xw, tc, sc, b)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
@@ -375,225 +384,228 @@ contains
       alpha = ix*l_alfa0
       rm = real(m, C_DOUBLE)
       ! the top node: the window of the first row, NV*l_top - 1
-      do d = 1, BW
-        do j = -BW, -1
-          wl(d, j) = 0.0d0
-        end do
-        xw(d) = 0.0d0
-      end do
-      do k = 0, NV - 1
-        do j = -BW, -1
-          if (l_last) then
-            tv = 0.0d0
-          else
-            tv = b_dr(off_dr(l) + k*BW + j + BW + 1)
-          end if
-          wl(k + 1, j) = tv
-          LA(q, j, NV*l_top + k, ib) = tv
-          if (keepmean) ucw(NV*l_top + k, j) = tv
-        end do
-        if (l_last) then
-          xw(k + 1) = 0.0d0
-          if (k /= PP) xw(k + 1) = V(l_ny, m, ix, k)
-        else
-          xw(k + 1) = dcmplx(b_dr(off_dr(l) + NODEL + 2*k + 1), b_dr(off_dr(l) + NODEL + 2*k + 2))
-        end if
-        LX(q, NV*l_top + k, ib) = xw(k + 1)
-      end do
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:for j in range(-BW, 0)
+      wl(${d}$, ${j}$) = 0.0d0
+#:endfor
+#:endfor
+#:for k in range(NV)
+#:for j in range(-BW, 0)
+      if (l_last) then
+        tv = 0.0d0
+      else
+        tv = b_dr(off_dr(l) + ${k*BW + j + BW + 1}$)
+      end if
+      wl(${k + 1}$, ${j}$) = tv
+      LA(q, ${j}$, NV*l_top + ${k}$, ib) = tv
+      if (keepmean) ucw(NV*l_top + ${k}$, ${j}$) = tv
+#:endfor
+      if (l_last) then
+#:if k == 0
+        xw(${k + 1}$) = 0.0d0
+#:else
+        xw(${k + 1}$) = V(l_ny, m, ix, ${k}$)
+#:endif
+      else
+        xw(${k + 1}$) = dcmplx(b_dr(off_dr(l) + NODEL + ${2*k + 1}$), b_dr(off_dr(l) + NODEL + ${2*k + 2}$))
+      end if
+      LX(q, NV*l_top + ${k}$, ib) = xw(${k + 1}$)
+#:endfor
 
       do iy = l_top - 1, n0, -1
         closure = iy == iy0(m)
         ! sub 0: the unmodified node iy0 + 1 for the axis closure; sub 1: node iy
         do sub = merge(0, 1, closure), 1
           ia = iy + 1 - sub
-          do k = 0, NV - 1
-            do j = -BW, BW
-              nd(k, j) = 0.0d0
-            end do
-            xd(k) = 0.0d0
-          end do
+#:for k in range(NV)
+          xd(${k}$) = 0.0d0
+#:for j in range(-BW, BW + 1)
+          nd(${k}$, ${j}$) = 0.0d0
+#:endfor
+#:endfor
           if (sub == 0 .and. iy0(m) == l_hi) then
             o = off_dr(l) + SLOTL
-            do k = 0, NV - 1
-              do j = -BW, BW
-                nd(k, j) = b_dr(o + k*(2*BW + 1) + j + BW + 1)
-              end do
-              xd(k) = dcmplx(b_dr(o + NODE + 2*k + 1), b_dr(o + NODE + 2*k + 2))
-            end do
+#:for k in range(NV)
+#:for j in range(-BW, BW + 1)
+            nd(${k}$, ${j}$) = b_dr(o + ${k*(2*BW + 1) + j + BW + 1}$)
+#:endfor
+            xd(${k}$) = dcmplx(b_dr(o + NODE + ${2*k + 1}$), b_dr(o + NODE + ${2*k + 2}$))
+#:endfor
           else
             if (ia >= iy0(m) + 1 .and. ia <= min(l_ny - 1, l_hi)) then
-              do j = -1, 1
-                d0 = pder(ia, 0, j); d1 = pder(ia, 1, j); drd = pder(ia, 2, j)
-                r = y(ia + j); ri = rinv(ia + j)
-                lapl = drd - d0*(alpha**2*r + rm**2*ri)
-                oj = NV*j
-                ! continuity: d0 (alpha r u + m w) - d1 r (i v)
-                nd(PP, oj + PU - PP) = d0*alpha*r
-                nd(PP, oj + PV - PP) = -(d1*r)
-                nd(PP, oj + PW - PP) = d0*rm
-                ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
-                nd(PU, oj + PP - PU) = l_lam*(alpha*d0*r)
-                nd(PU, oj + PU - PU) = d0*r - l_lam*(l_ni*lapl)
-                ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
-                nd(PV, oj + PP - PV) = l_lam*(d1*r - d0)
-                nd(PV, oj + PV - PV) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
-                nd(PV, oj + PW - PV) = -(l_lam*(l_ni*(2*rm*d0*ri)))
-                ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
-                nd(PW, oj + PP - PW) = l_lam*(rm*d0)
-                nd(PW, oj + PV - PW) = -(l_lam*(l_ni*(2*rm*d0*ri)))
-                nd(PW, oj + PW - PW) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
-              end do
+#:for j in [-1, 0, 1]
+#:set oj = NV*j
+              d0 = pder(ia, 0, ${j}$); d1 = pder(ia, 1, ${j}$); drd = pder(ia, 2, ${j}$)
+              r = y(ia + ${j}$); ri = rinv(ia + ${j}$)
+              lapl = drd - d0*(alpha**2*r + rm**2*ri)
+              ! continuity: d0 (alpha r u + m w) - d1 r (i v)
+              nd(${PP}$, ${oj + PU - PP}$) = d0*alpha*r
+              nd(${PP}$, ${oj + PV - PP}$) = -(d1*r)
+              nd(${PP}$, ${oj + PW - PP}$) = d0*rm
+              ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
+              nd(${PU}$, ${oj + PP - PU}$) = l_lam*(alpha*d0*r)
+              nd(${PU}$, ${oj + PU - PU}$) = d0*r - l_lam*(l_ni*lapl)
+              ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
+              nd(${PV}$, ${oj + PP - PV}$) = l_lam*(d1*r - d0)
+              nd(${PV}$, ${oj + PV - PV}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+              nd(${PV}$, ${oj + PW - PV}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+              ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
+              nd(${PW}$, ${oj + PP - PW}$) = l_lam*(rm*d0)
+              nd(${PW}$, ${oj + PV - PW}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+              nd(${PW}$, ${oj + PW - PW}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+#:endfor
             end if
             if (ia >= n0 .and. ia <= min(l_hi, l_ny - 1)) then
-              do k = PU, PW
-                xd(k) = prhs(ia, m, ix, k)
-              end do
+#:for k in range(PU, PW + 1)
+              xd(${k}$) = prhs(ia, m, ix, ${k}$)
+#:endfor
             end if
           end if
           if (sub == 0) then
             if (ix == 0 .and. m == 0) then
-              do k = 0, NV - 1
-                do j = -BW, BW
-                  ucorrAbc(k, j) = nd(k, j)
-                end do
-              end do
+#:for k in range(NV)
+#:for j in range(-BW, BW + 1)
+              ucorrAbc(${k}$, ${j}$) = nd(${k}$, ${j}$)
+#:endfor
+#:endfor
             end if
-            do k = 0, NV - 1
-              do c = 0, NV - 1
-                Mm(k, c) = nd(k, c - k + NV)              ! unknowns of row iy0 + 2
-              end do
-              do c = 0, 2*NV - 1
-                t(k, c) = nd(k, c - k - NV)               ! unknowns of rows iy0, iy0 + 1
-              end do
-              tc(k) = xd(k)
-            end do
+#:for k in range(NV)
+#:for c in range(NV)
+            Mm(${k}$, ${c}$) = nd(${k}$, ${c - k + NV}$)              ! unknowns of row iy0 + 2
+#:endfor
+#:for c in range(2*NV)
+            t(${k}$, ${c}$) = nd(${k}$, ${c - k - NV}$)               ! unknowns of rows iy0, iy0 + 1
+#:endfor
+            tc(${k}$) = xd(${k}$)
+#:endfor
             ! LUdecomp of banded_lu
-            do i = NV - 1, 1, -1
-              piv = 1.0d0/Mm(i, i); Mm(i, i) = piv
-              do j = 0, i - 1
-                Mm(i, j) = Mm(i, j)*piv
-              end do
-              do k = 0, i - 1
-                piv = Mm(k, i)
-                do j = 0, i - 1
-                  Mm(k, j) = Mm(k, j) - piv*Mm(i, j)
-                end do
-              end do
-            end do
+#:for i in range(NV - 1, 0, -1)
+            piv = 1.0d0/Mm(${i}$, ${i}$); Mm(${i}$, ${i}$) = piv
+#:for j in range(i)
+            Mm(${i}$, ${j}$) = Mm(${i}$, ${j}$)*piv
+#:endfor
+#:for k in range(i)
+            piv = Mm(${k}$, ${i}$)
+#:for j in range(i)
+            Mm(${k}$, ${j}$) = Mm(${k}$, ${j}$) - piv*Mm(${i}$, ${j}$)
+#:endfor
+#:endfor
+#:endfor
             Mm(0, 0) = 1.0d0/Mm(0, 0)
             ! Mm .bs. column, for each column of t and for tc (LLUdiv of banded_lu)
-            do c = 0, 2*NV - 1
-              t(NV - 1, c) = t(NV - 1, c)*Mm(NV - 1, NV - 1)
-              do i = NV - 2, 0, -1
-                s = 0.0d0
-                do j = i + 1, NV - 1
-                  s = s + Mm(i, j)*t(j, c)
-                end do
-                t(i, c) = (t(i, c) - s)*Mm(i, i)
-              end do
-              do i = 1, NV - 1
-                s = 0.0d0
-                do j = 0, i - 1
-                  s = s + Mm(i, j)*t(j, c)
-                end do
-                t(i, c) = t(i, c) - s
-              end do
-            end do
-            tc(NV - 1) = tc(NV - 1)*Mm(NV - 1, NV - 1)
-            do i = NV - 2, 0, -1
-              sc = 0.0d0
-              do j = i + 1, NV - 1
-                sc = sc + Mm(i, j)*tc(j)
-              end do
-              tc(i) = (tc(i) - sc)*Mm(i, i)
-            end do
-            do i = 1, NV - 1
-              sc = 0.0d0
-              do j = 0, i - 1
-                sc = sc + Mm(i, j)*tc(j)
-              end do
-              tc(i) = tc(i) - sc
-            end do
+#:for c in range(2*NV)
+            t(${NV - 1}$, ${c}$) = t(${NV - 1}$, ${c}$)*Mm(${NV - 1}$, ${NV - 1}$)
+#:for i in range(NV - 2, -1, -1)
+            s = 0.0d0
+#:for j in range(i + 1, NV)
+            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
+#:endfor
+            t(${i}$, ${c}$) = (t(${i}$, ${c}$) - s)*Mm(${i}$, ${i}$)
+#:endfor
+#:for i in range(1, NV)
+            s = 0.0d0
+#:for j in range(i)
+            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
+#:endfor
+            t(${i}$, ${c}$) = t(${i}$, ${c}$) - s
+#:endfor
+#:endfor
+            tc(${NV - 1}$) = tc(${NV - 1}$)*Mm(${NV - 1}$, ${NV - 1}$)
+#:for i in range(NV - 2, -1, -1)
+            sc = 0.0d0
+#:for j in range(i + 1, NV)
+            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+            tc(${i}$) = (tc(${i}$) - sc)*Mm(${i}$, ${i}$)
+#:endfor
+#:for i in range(1, NV)
+            sc = 0.0d0
+#:for j in range(i)
+            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+            tc(${i}$) = tc(${i}$) - sc
+#:endfor
           end if
         end do
         ! the unmodified first node of this rank, for the axis closure below
         if (iy == l_lo .and. iy0(m) == l_lo - 1) then
-          do k = 0, NV - 1
-            do j = -BW, BW
-              LABC(l, k, j) = nd(k, j)
-            end do
-            LXBC(l, k) = xd(k)
-          end do
+#:for k in range(NV)
+#:for j in range(-BW, BW + 1)
+          LABC(l, ${k}$, ${j}$) = nd(${k}$, ${j}$)
+#:endfor
+          LXBC(l, ${k}$) = xd(${k}$)
+#:endfor
         end if
         if (closure) then
-          do k = 0, NV - 1
-            dcm = dc(abs(m), k, 2)
-            nd(k, 0) = dc(abs(m), k, 0)
-            nd(k, NV) = dc(abs(m), k, 1)
-            do c = 0, 2*NV - 1
-              nd(k, c - k) = nd(k, c - k) - dcm*t(k, c)
-            end do
-            xd(k) = -dcm*tc(k)
-          end do
+#:for k in range(NV)
+          dcm = dc(abs(m), ${k}$, 2)
+          nd(${k}$, 0) = dc(abs(m), ${k}$, 0)
+          nd(${k}$, ${NV}$) = dc(abs(m), ${k}$, 1)
+#:for c in range(2*NV)
+          nd(${k}$, ${c - k}$) = nd(${k}$, ${c - k}$) - dcm*t(${k}$, ${c}$)
+#:endfor
+          xd(${k}$) = -dcm*tc(${k}$)
+#:endfor
         end if
         if (l_last .and. iy == l_ny - 1 .and. .not. (ix == 0 .and. m == 0)) then
-          do k = PU, PW, PW - PU
-            piv = nd(k, PP - k + NV)/nd(PV, PP - PV + NV)
-            do c = -NV, 2*NV - 1
-              nd(k, c - k) = nd(k, c - k) - piv*nd(PV, c - PV)
-            end do
-            xd(k) = xd(k) - piv*xd(PV)
-          end do
-          do j = -BW, BW
-            nd(PV, j) = 0.0d0
-          end do
-          nd(PV, -NV) = d1n(-1); nd(PV, 0) = d1n(0); nd(PV, NV) = d1n(1)
+#:for k in [PU, PW]
+          piv = nd(${k}$, ${PP - k + NV}$)/nd(${PV}$, ${PP - PV + NV}$)
+#:for c in range(-NV, 2*NV)
+          nd(${k}$, ${c - k}$) = nd(${k}$, ${c - k}$) - piv*nd(${PV}$, ${c - PV}$)
+#:endfor
+          xd(${k}$) = xd(${k}$) - piv*xd(${PV}$)
+#:endfor
+#:for j in range(-BW, BW + 1)
+          nd(${PV}$, ${j}$) = 0.0d0
+#:endfor
+          nd(${PV}$, ${-NV}$) = d1n(-1); nd(${PV}$, 0) = d1n(0); nd(${PV}$, ${NV}$) = d1n(1)
           b = -dcmplx(0.0d0, ix*l_alfa0)*V(l_ny, m, ix, 1) - dcmplx(0.0d0, rm)*V(l_ny, m, ix, 3)/y(l_ny) &
               - (d1n(1) + 1/y(l_ny))*V(l_ny, m, ix, 2)
-          xd(PV) = b
+          xd(${PV}$) = b
         end if
         ! LUdecompStep and LeftLUDivStep1, row by row
-        do k = NV - 1, 0, -1
-          row = NV*iy + k
-          do j = -BW, BW
-            cur(j) = nd(k, j)
-          end do
-          do kk = BW, 1, -1
-            piv = cur(kk)
-            do j = -1, -BW, -1
-              cur(j + kk) = cur(j + kk) - piv*wl(kk, j)
-            end do
-          end do
-          piv = 1/cur(0)
-          cur(0) = piv
-          do j = -BW, -1
-            cur(j) = cur(j)*piv
-          end do
-          sc = xd(k)
-          do kk = BW, 1, -1
-            sc = sc - cur(kk)*xw(kk)
-          end do
-          sc = sc*cur(0)
-          do j = -BW, -1
-            LA(q, j, row, ib) = cur(j)
-          end do
-          LX(q, row, ib) = sc
-          if (keepmean) then
-            do j = -BW, BW
-              ucw(row, j) = cur(j)
-            end do
-          end if
-          do d = BW, 2, -1
-            do j = -BW, -1
-              wl(d, j) = wl(d - 1, j)
-            end do
-            xw(d) = xw(d - 1)
-          end do
-          do j = -BW, -1
-            wl(1, j) = cur(j)
-          end do
-          xw(1) = sc
-        end do
+#:for k in range(NV - 1, -1, -1)
+        row = NV*iy + ${k}$
+#:for j in range(-BW, BW + 1)
+        cur(${j}$) = nd(${k}$, ${j}$)
+#:endfor
+#:for kk in range(BW, 0, -1)
+        piv = cur(${kk}$)
+#:for j in range(-1, -BW - 1, -1)
+        cur(${j + kk}$) = cur(${j + kk}$) - piv*wl(${kk}$, ${j}$)
+#:endfor
+#:endfor
+        piv = 1/cur(0)
+        cur(0) = piv
+#:for j in range(-BW, 0)
+        cur(${j}$) = cur(${j}$)*piv
+#:endfor
+        sc = xd(${k}$)
+#:for kk in range(BW, 0, -1)
+        sc = sc - cur(${kk}$)*xw(${kk}$)
+#:endfor
+        sc = sc*cur(0)
+#:for j in range(-BW, 0)
+        LA(q, ${j}$, row, ib) = cur(${j}$)
+#:endfor
+        LX(q, row, ib) = sc
+        if (keepmean) then
+#:for j in range(-BW, BW + 1)
+          ucw(row, ${j}$) = cur(${j}$)
+#:endfor
+        end if
+#:for d in range(BW, 1, -1)
+#:for j in range(-BW, 0)
+        wl(${d}$, ${j}$) = wl(${d - 1}$, ${j}$)
+#:endfor
+        xw(${d}$) = xw(${d - 1}$)
+#:endfor
+#:for j in range(-BW, 0)
+        wl(1, ${j}$) = cur(${j}$)
+#:endfor
+        xw(1) = sc
+#:endfor
       end do
     end do
   end subroutine factorise_lines
