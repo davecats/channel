@@ -338,38 +338,41 @@ contains
   subroutine assemble_lines(lambda)
     real(C_DOUBLE), intent(in) :: lambda
     real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni
-    integer(C_INT) :: l, q, ib, ix, m, n0, iy, j, k, row, o, rr, l_nl, l_lo, l_hi, l_ny, l_rhi
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, j, k, row, o, l_nl, l_lo, l_hi, l_ny, l_top
     logical :: l_last
-    l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_rhi = NV*(py_hi + 1) + NV - 1; l_last = py_last
+    l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_last = py_last
     l_lam = lambda; l_alfa0 = alfa0; l_ni = ni
-    !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, iy0, prhs, V, pder, y, rinv, &
-    !$omp        l_nl, l_lo, l_hi, l_ny, l_rhi, l_last, l_lam, l_alfa0, l_ni) &
-    !$omp private(l, q, ib, ix, m, n0, iy, j, k, row, o, rr, alpha, d0, d1, drd, r, ri, lapl, rm)
-    do l = 1, l_nl
-      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
-      ix = lix(l); m = lm(l); n0 = ln0(l)
-      do rr = NV*n0, l_rhi
-        do j = -BW, BW
-          LA(q, j, rr, ib) = 0.0d0
+    ! one thread per (line, node): the rows of a node do not depend on others
+    !$omp target teams distribute parallel do collapse(2) default(none) &
+    !$omp shared(LA, LX, lix, lm, ln0, iy0, prhs, V, pder, y, rinv, &
+    !$omp        l_nl, l_lo, l_hi, l_ny, l_top, l_last, l_lam, l_alfa0, l_ni) &
+    !$omp private(l, q, ib, ix, m, n0, iy, j, k, row, o, alpha, d0, d1, drd, r, ri, lapl, rm)
+    do iy = l_lo - 1, l_top
+      do l = 1, l_nl
+        q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+        ix = lix(l); m = lm(l); n0 = ln0(l)
+        ! the right-hand side of the own rows, the wall values, zero elsewhere
+        do k = 0, NV - 1
+          LX(q, NV*iy + k, ib) = 0.0d0
         end do
-      end do
-      do rr = NV*(l_lo - 1), l_rhi
-        LX(q, rr, ib) = 0.0d0
-      end do
-      do iy = n0, min(l_hi, l_ny - 1)
-        do k = PU, PW
-          LX(q, NV*iy + k, ib) = prhs(iy, m, ix, k)
+        if (iy >= n0 .and. iy <= min(l_hi, l_ny - 1)) then
+          do k = PU, PW
+            LX(q, NV*iy + k, ib) = prhs(iy, m, ix, k)
+          end do
+        else if (l_last .and. iy == l_ny) then
+          do k = PU, PW
+            LX(q, NV*iy + k, ib) = V(l_ny, m, ix, k)
+          end do
+        end if
+        if (iy < n0) cycle
+        do k = 0, NV - 1
+          do j = -BW, BW
+            LA(q, j, NV*iy + k, ib) = 0.0d0
+          end do
         end do
-      end do
-      if (l_last) then
-        do k = PU, PW
-          LX(q, NV*l_ny + k, ib) = V(l_ny, m, ix, k)
-        end do
-      end if
-      alpha = ix*l_alfa0
-      rm = real(m, C_DOUBLE)
-      do iy = max(iy0(m) + 1, l_lo), min(l_ny - 1, l_hi)
+        if (iy < iy0(m) + 1 .or. iy > min(l_ny - 1, l_hi)) cycle
+        alpha = ix*l_alfa0
+        rm = real(m, C_DOUBLE)
         do j = -1, 1
           d0 = pder(iy, 0, j); d1 = pder(iy, 1, j); drd = pder(iy, 2, j)
           r = y(iy + j); ri = rinv(iy + j)
@@ -396,8 +399,13 @@ contains
           LA(q, o + PW - PW, row, ib) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
         end do
       end do
-      ! the equations of this rank's first node, for the axis closure below
-      if (iy0(m) == l_lo - 1) then
+    end do
+    ! the equations of this rank's first node, for the axis closure below
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, l_nl, l_lo) private(l, q, ib, j, k)
+    do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      if (iy0(lm(l)) == l_lo - 1) then
         do k = 0, NV - 1
           do j = -BW, BW
             LABC(l, k, j) = LA(q, j, NV*l_lo + k, ib)
