@@ -66,6 +66,8 @@ module pipe_rhs
   ! The groups of consecutive radii (in fft_y0..fft_yN) with the same azimuthal
   ! size: radii grp_y0(g)..grp_y1(g), one forward and one backward plan each.
   integer(C_INT), allocatable, save :: grp_y0(:), grp_y1(:)
+  ! the velocity maxima per (component, z point, radius) of pipe_compute_cfl
+  real(C_DOUBLE), allocatable, save :: cflpart(:, :, :)
 #if defined(HAVE_HIP)
   type(C_PTR), allocatable, save :: zplan_f(:), zplan_b(:)
 #elif defined(HAVE_FFTW) && !defined(HAVE_CUDA)
@@ -251,6 +253,10 @@ contains
 
   subroutine pipe_rhs_free()
     call destroy_zplans()
+    if (allocated(cflpart)) then
+      !$omp target exit data map(delete: cflpart)
+      deallocate (cflpart)
+    end if
     if (allocated(prhs)) then
       !$omp target exit data map(delete: prhs, pold)
       deallocate (prhs, pold)
@@ -320,28 +326,50 @@ contains
   ! max over the own radii (of 0..ny-1) of |u|/dx + |v|/dy + |w|/(r dz), each
   ! maximum taken separately over the plane, on the odd x points only
   ! (dns-pipe reads the imaginary halves of its packed real transform), rVVdx
-  ! in physical space.  One thread per radius.
+  ! in physical space.  The maxima per (radius, z point) first, then per radius.
   subroutine pipe_compute_cfl()
     real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw
     integer(C_INT) :: i, j, k, lo, hi, l_nz0, l_nzB, l_nxd
     ! module scalars as locals in the clauses, as channel's kernels do
     dx = PI/(alfa0*nxd)
     lo = py_lo; hi = min(py_hi, ny - 1)
+    if (hi < lo) return
     l_nz0 = nz0; l_nzB = nzB; l_nxd = nxd
+    if (allocated(cflpart)) then
+      if (size(cflpart, 2) /= nzB .or. lbound(cflpart, 3) /= lo .or. ubound(cflpart, 3) /= hi) then
+        !$omp target exit data map(delete: cflpart)
+        deallocate (cflpart)
+      end if
+    end if
+    if (.not. allocated(cflpart)) then
+      allocate (cflpart(3, nzB, lo:hi))
+      !$omp target enter data map(alloc: cflpart)
+    end if
+    ! the maxima per radius and z point, then per radius over z
+    !$omp target teams distribute parallel do collapse(2) default(none) &
+    !$omp shared(rVVdx, nzdy, cflpart, l_nz0, l_nzB, l_nxd, lo, hi) private(i, j, k, mu, mv, mw)
+    do i = lo, hi
+      do j = 1, l_nzB
+        mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
+        if (l_nz0 + j - 1 < nzdy(i)) then
+          do k = 2, 2*l_nxd, 2
+            mu = max(mu, abs(real(rVVdx(k, j, i, 1), C_DOUBLE)))
+            mv = max(mv, abs(real(rVVdx(k, j, i, 2), C_DOUBLE)))
+            mw = max(mw, abs(real(rVVdx(k, j, i, 3), C_DOUBLE)))
+          end do
+        end if
+        cflpart(1, j, i) = mu; cflpart(2, j, i) = mv; cflpart(3, j, i) = mw
+      end do
+    end do
     !$omp target teams distribute parallel do default(none) reduction(max:cfl) &
-    !$omp shared(rVVdx, y, nzdy, l_nz0, l_nzB, l_nxd, lo, hi, dx) private(i, j, k, dyl, dzl, rad, mu, mv, mw)
+    !$omp shared(y, nzdy, cflpart, l_nzB, lo, hi, dx) private(i, j, dyl, dzl, rad, mu, mv, mw)
     do i = lo, hi
       dyl = y(i + 1) - y(i)
       dzl = 2*PI/max(1, nzdy(i))
       rad = 0.5d0*(y(i + 1) + y(i))
       mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
       do j = 1, l_nzB
-        if (l_nz0 + j - 1 >= nzdy(i)) cycle
-        do k = 2, 2*l_nxd, 2
-          mu = max(mu, abs(real(rVVdx(k, j, i, 1), C_DOUBLE)))
-          mv = max(mv, abs(real(rVVdx(k, j, i, 2), C_DOUBLE)))
-          mw = max(mw, abs(real(rVVdx(k, j, i, 3), C_DOUBLE)))
-        end do
+        mu = max(mu, cflpart(1, j, i)); mv = max(mv, cflpart(2, j, i)); mw = max(mw, cflpart(3, j, i))
       end do
       cfl = max(cfl, mu/dx + mv/dyl + mw/(rad*dzl))
     end do
