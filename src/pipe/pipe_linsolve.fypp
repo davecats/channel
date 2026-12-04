@@ -122,7 +122,7 @@ module pipe_linsolve
   ! sweeps: a rank passes batch b on while its neighbour works on batch b + 1.
   ! bat_l(b) is the first line of batch b (bat_l(nbat) = nl + 1), bo_* the
   ! start of its part of each message.  CHANNEL_PIPE_SOLVE_BATCHES, default 1
-  ! on one y rank and 8 otherwise.
+  ! on one y rank and 4 otherwise (best of 1, 4, 8 on 4 MI300A).
   integer(C_INT), save :: nbat = 1
   integer(C_INT), allocatable, save :: bat_l(:), bo_dr(:), bo_ds(:), bo_ur(:), bo_us(:)
   ! LA(q, j, r, ib) and LX(q, r, ib) hold line l = CB*c + q of block c: the
@@ -226,7 +226,7 @@ contains
   subroutine make_batches()
     integer(C_INT) :: b, l, nxl, ixb, nxt_ds, nxt_ur, env_nb
     integer(C_INT), allocatable :: pre_ds(:), pre_ur(:)
-    if (.not. env_int('CHANNEL_PIPE_SOLVE_BATCHES', env_nb)) env_nb = merge(1, 8, npy_grid == 1)
+    if (.not. env_int('CHANNEL_PIPE_SOLVE_BATCHES', env_nb)) env_nb = merge(1, 4, npy_grid == 1)
     nxl = nxN - nx0 + 1
     nbat = max(1, min(env_nb, nxl))
     allocate (bat_l(0:nbat), bo_dr(0:nbat), bo_ds(0:nbat), bo_ur(0:nbat), bo_us(0:nbat))
