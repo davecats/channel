@@ -70,6 +70,7 @@ module pipe_linsolve
   use pipe_fields, only: prhs
   use mpi_f08
   use mpi_transpose, only: MPI_COMM_Y
+  use env_options, only: env_int
 
   implicit none
   private
@@ -107,6 +108,13 @@ module pipe_linsolve
   integer(C_INT), save :: n_dr = 0, n_ds = 0, n_ur = 0, n_us = 0, n_gs = 0, n_gr = 0
   integer(C_INT), allocatable, save :: lix(:), lm(:), ln0(:), off_dr(:), off_ds(:), off_ur(:), off_gs(:)
   integer(C_INT), allocatable, save :: gix(:), giz(:)
+  ! Batches of lines (ranges of ix, the same on every y rank) for the two
+  ! sweeps: a rank passes batch b on while its neighbour works on batch b + 1.
+  ! bat_l(b) is the first line of batch b (bat_l(nbat) = nl + 1), bo_* the
+  ! start of its part of each message.  CHANNEL_PIPE_SOLVE_BATCHES, default 1
+  ! on one y rank and 8 otherwise.
+  integer(C_INT), save :: nbat = 1
+  integer(C_INT), allocatable, save :: bat_l(:), bo_dr(:), bo_ds(:), bo_ur(:), bo_us(:)
   ! LA(q, j, r, ib) and LX(q, r, ib) hold line l = CB*c + q of block c: the
   ! lanes of a wavefront are neighbouring words and walk contiguous memory
   ! row by row (with the line alone as fastest index, each row of a thread
@@ -187,6 +195,7 @@ contains
       end do
     end if
     n_gr = 2*NV*ngr
+    call make_batches()
     allocate (LA(CB, -BW:BW, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB), LX(CB, NV*(py_lo - 1):rhi, 0:(max(1, nl) - 1)/CB))
     allocate (LABC(max(1, nl), 0:NV - 1, -BW:BW), LXBC(max(1, nl), 0:NV - 1))
     allocate (b_dr(max(1, n_dr)), b_ds(max(1, n_ds)), b_ur(max(1, n_ur)), b_us(max(1, n_us)))
@@ -201,6 +210,37 @@ contains
     have_layout = .true.
   end subroutine make_layout
 
+  subroutine make_batches()
+    integer(C_INT) :: b, l, nxl, ixb, nxt_ds, nxt_ur, env_nb
+    integer(C_INT), allocatable :: pre_ds(:), pre_ur(:)
+    if (.not. env_int('CHANNEL_PIPE_SOLVE_BATCHES', env_nb)) env_nb = merge(1, 8, npy_grid == 1)
+    nxl = nxN - nx0 + 1
+    nbat = max(1, min(env_nb, nxl))
+    allocate (bat_l(0:nbat), bo_dr(0:nbat), bo_ds(0:nbat), bo_ur(0:nbat), bo_us(0:nbat))
+    allocate (pre_ds(nl + 1), pre_ur(nl + 1))
+    nxt_ds = n_ds; nxt_ur = n_ur
+    pre_ds(nl + 1) = n_ds; pre_ur(nl + 1) = n_ur
+    do l = nl, 1, -1
+      if (off_ds(l) >= 0) nxt_ds = off_ds(l)
+      if (off_ur(l) >= 0) nxt_ur = off_ur(l)
+      pre_ds(l) = nxt_ds; pre_ur(l) = nxt_ur
+    end do
+    do b = 0, nbat
+      ixb = nx0 + (b*nxl)/nbat
+      bat_l(b) = nl + 1
+      do l = 1, nl
+        if (lix(l) >= ixb) then
+          bat_l(b) = l
+          exit
+        end if
+      end do
+      bo_ds(b) = pre_ds(bat_l(b)); bo_ur(b) = pre_ur(bat_l(b))
+      bo_dr(b) = n_dr
+      if (bat_l(b) <= nl .and. n_dr > 0) bo_dr(b) = off_dr(bat_l(b))
+      bo_us(b) = merge(2*NV*(bat_l(b) - 1), 0, n_us > 0)
+    end do
+  end subroutine make_batches
+
   subroutine free_layout()
     if (.not. have_layout) return
     !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
@@ -210,6 +250,7 @@ contains
       deallocate (ucorrA)
     end if
     deallocate (lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
+    deallocate (bat_l, bo_dr, bo_ds, bo_ur, bo_us)
     deallocate (LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr)
     have_layout = .false.
   end subroutine free_layout
@@ -221,35 +262,56 @@ contains
   ! linsolve(lambda) of primcylsync.cpl: lambda = (implicit RK coefficient)*deltat.
   subroutine pipe_linsolve_run(lambda)
     real(C_DOUBLE), intent(in) :: lambda
-    integer :: ierr
+    integer :: ierr, nreq
+    integer(C_INT) :: ib, lfirst, llast, n0, n1
+    type(MPI_Request), allocatable :: req(:)
 
     call make_layout()
+    allocate (req(2*nbat))
     call assemble_lines(lambda)
 
-    ! wall -> axis
-    if (.not. py_last) then
-      call MPI_Recv(b_dr, n_dr, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
-      !$omp target update to(b_dr)
-    end if
-    call factorise_lines()
+    ! wall -> axis, batch by batch
+    nreq = 0
+    do ib = 0, nbat - 1
+      lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      if (.not. py_last) then
+        n0 = bo_dr(ib); n1 = bo_dr(ib + 1)
+        call MPI_Recv(b_dr(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, &
+                      MPI_STATUS_IGNORE, ierr)
+        !$omp target update to(b_dr(n0 + 1:n1))
+      end if
+      call factorise_lines(lfirst, llast)
+      if (.not. py_first) then
+        n0 = bo_ds(ib); n1 = bo_ds(ib + 1)
+        call pack_down(lfirst, llast)
+        !$omp target update from(b_ds(n0 + 1:n1))
+        nreq = nreq + 1
+        call MPI_Isend(b_ds(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, &
+                       req(nreq), ierr)
+      end if
+    end do
     if (allocated(ucorrA)) call keep_mean_line()
-    if (.not. py_first) then
-      call pack_down()
-      !$omp target update from(b_ds)
-      call MPI_Send(b_ds, n_ds, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, ierr)
-    end if
 
-    ! axis -> wall
-    if (.not. py_first) then
-      call MPI_Recv(b_ur, n_ur, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
-      !$omp target update to(b_ur)
-    end if
-    call backsubstitute_lines()
-    if (.not. py_last) then
-      call pack_up()
-      !$omp target update from(b_us)
-      call MPI_Send(b_us, n_us, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, ierr)
-    end if
+    ! axis -> wall, batch by batch
+    do ib = 0, nbat - 1
+      lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      if (.not. py_first) then
+        n0 = bo_ur(ib); n1 = bo_ur(ib + 1)
+        call MPI_Recv(b_ur(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, &
+                      MPI_STATUS_IGNORE, ierr)
+        !$omp target update to(b_ur(n0 + 1:n1))
+      end if
+      call backsubstitute_lines(lfirst, llast)
+      if (.not. py_last) then
+        n0 = bo_us(ib); n1 = bo_us(ib + 1)
+        call pack_up(lfirst, llast)
+        !$omp target update from(b_us(n0 + 1:n1))
+        nreq = nreq + 1
+        call MPI_Isend(b_us(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, &
+                       req(nreq), ierr)
+      end if
+    end do
+    call MPI_Waitall(nreq, req(1:nreq), MPI_STATUSES_IGNORE, ierr)
 
     ! Lines that start on this rank's first row (iy0 = py_lo) do not reach the
     ! rank below, which still needs their axis row as its upper ghost row: the
@@ -351,19 +413,20 @@ contains
   ! iy0 + 1; applybcn, continuity at the wall in place of the v equation of
   ! row ny - 1; LUdecompStep (rows from the last below the top node down to
   ! the first own row; the top node is given); LeftLUDivStep1.
-  subroutine factorise_lines()
+  subroutine factorise_lines(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
     real(C_DOUBLE) :: abc(0:NV - 1, -BW:BW), Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
     complex(C_DOUBLE_COMPLEX) :: xbc(0:NV - 1), tc(0:NV - 1), sc, b
-    integer(C_INT) :: l, q, ib, ix, m, n0, rlo, k, j, c, i, o, rv, rk, l_nl, l_lo, l_hi, l_ny, l_top, l_rhi
+    integer(C_INT) :: l, q, ib, ix, m, n0, rlo, k, j, c, i, o, rv, rk, l_a, l_b, l_lo, l_hi, l_ny, l_top, l_rhi
     real(C_DOUBLE) :: l_alfa0
     logical :: l_last
-    l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_rhi = NV*(py_hi + 1) + NV - 1
+    l_a = lfirst; l_b = llast; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_rhi = NV*(py_hi + 1) + NV - 1
     l_last = py_last; l_alfa0 = alfa0
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, ucorrAbc, &
-    !$omp        l_nl, l_lo, l_hi, l_ny, l_top, l_rhi, l_last, l_alfa0) &
+    !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_rhi, l_last, l_alfa0) &
     !$omp private(l, q, ib, ix, m, n0, rlo, k, j, c, i, o, rv, rk, abc, Mm, t, piv, s, dcm, xbc, tc, sc, b)
-    do l = 1, l_nl
+    do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       ix = lix(l); m = lm(l); n0 = ln0(l); rlo = NV*n0
       if (.not. l_last) then
@@ -527,12 +590,13 @@ contains
   ! The factorised first node and its reduced right-hand side, and for lines
   ! whose axis row is the last row of the rank below, the unfactorised first
   ! node (LABC, LXBC).
-  subroutine pack_down()
-    integer(C_INT) :: l, q, ib, k, j, o, l_nl, l_lo
-    l_nl = nl; l_lo = py_lo
+  subroutine pack_down(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, k, j, o, l_a, l_b, l_lo
+    l_a = lfirst; l_b = llast; l_lo = py_lo
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_nl, l_lo) private(l, q, ib, k, j, o)
-    do l = 1, l_nl
+    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_a, l_b, l_lo) private(l, q, ib, k, j, o)
+    do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       o = off_ds(l)
       if (o < 0) cycle
@@ -558,13 +622,14 @@ contains
 
   ! LeftLUDivStep2 per line, from the last node of the rank below (when the
   ! line reaches it) up to the top node.
-  subroutine backsubstitute_lines()
-    integer(C_INT) :: l, q, ib, k, j, i, o, rlo, xlo, l_nl, l_rhi
+  subroutine backsubstitute_lines(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, k, j, i, o, rlo, xlo, l_a, l_b, l_rhi
     complex(C_DOUBLE_COMPLEX) :: sc
-    l_nl = nl; l_rhi = NV*(py_hi + 1) + NV - 1
+    l_a = lfirst; l_b = llast; l_rhi = NV*(py_hi + 1) + NV - 1
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_nl, l_rhi) private(l, q, ib, k, j, i, o, rlo, xlo, sc)
-    do l = 1, l_nl
+    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_a, l_b, l_rhi) private(l, q, ib, k, j, i, o, rlo, xlo, sc)
+    do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       rlo = NV*ln0(l)
       xlo = rlo
@@ -586,11 +651,12 @@ contains
   end subroutine backsubstitute_lines
 
   ! The solution on the last own node, every line.
-  subroutine pack_up()
-    integer(C_INT) :: l, q, ib, k, l_nl, l_hi
-    l_nl = nl; l_hi = py_hi
-    !$omp target teams distribute parallel do default(none) shared(LX, b_us, l_nl, l_hi) private(l, q, ib, k)
-    do l = 1, l_nl
+  subroutine pack_up(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, k, l_a, l_b, l_hi
+    l_a = lfirst; l_b = llast; l_hi = py_hi
+    !$omp target teams distribute parallel do default(none) shared(LX, b_us, l_a, l_b, l_hi) private(l, q, ib, k)
+    do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       do k = 0, NV - 1
         b_us(2*NV*(l - 1) + 2*k + 1) = dreal(LX(q, NV*l_hi + k, ib))
