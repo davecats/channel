@@ -141,6 +141,7 @@ contains
         acc(2:4) = acc(2:4) + (t(1:3) - t(0:2))
       end do
       acc(5) = MPI_Wtime() - t0
+      if (nsteps == 2) call pipe_solve_timing_reset()
       if (nsteps >= 3) then
         tstage = tstage + acc
         ntimed = ntimed + 1
@@ -152,6 +153,8 @@ contains
     integer(C_INT) :: on
     real(C_DOUBLE) :: tmax(NT)
     integer :: ierr, i
+    call MPI_Comm_rank(MPI_COMM_WORLD, i, ierr)
+    call pipe_solve_timing_report(i)
     if (.not. env_int('CHANNEL_PIPE_TIMING', on)) return
     if (on == 0 .or. ntimed == 0) return
     call MPI_Allreduce(tstage, tmax, NT, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)

@@ -83,6 +83,7 @@ module pipe_linsolve
 
   public :: pipe_linsolve_run, pipe_linsolve_free, NV, BW, PP, PU, PV, PW
   public :: ucorrA, ucorrAbc, ucorr_row0, ucorr_top, ldiv_step1, ldiv_step2
+  public :: pipe_solve_timing_reset, pipe_solve_timing_report
 
   integer, parameter :: NV = 4, BW = 2*NV - 1
   integer, parameter :: PP = 0, PU = 1, PV = 2, PW = 3
@@ -101,6 +102,15 @@ module pipe_linsolve
   integer(C_INT), save :: ucorr_row0 = 0, ucorr_top = 0
 
   integer, parameter :: TAG_DOWN = 711, TAG_UP = 712, TAG_GHOST = 713
+
+  ! CHANNEL_PIPE_SOLVE_TIMING=1: wall time of the solve's parts on this rank
+  ! (system_clock: the solve tests run without MPI_Init), per call:
+  !   1 wait for the rank above (wall -> axis)   2 factorisation, packing, copies
+  !   3 wait for the rank below (axis -> wall)   4 back substitution, packing, copies
+  !   5 completion of the sends, ghost rows       6 V from the solution
+  integer, parameter :: NST = 6
+  real(C_DOUBLE), save :: tst(NST) = 0.0d0
+  integer, save :: nst_calls = 0, st_on = -1
 
   ! The lines reaching this rank (iy0(m) <= py_hi), ix outer and m inner, their
   ! first own node ln0 = max(iy0, py_lo), and the offsets of their slots in
@@ -254,6 +264,50 @@ contains
     end do
   end subroutine make_batches
 
+  ! The timer of part k: adds the time since t0 and restarts t0 (when on).
+  subroutine lap(k, t0)
+    integer, intent(in) :: k
+    real(C_DOUBLE), intent(inout) :: t0
+    real(C_DOUBLE) :: t1
+    if (st_on <= 0) return
+    t1 = wclock()
+    tst(k) = tst(k) + (t1 - t0)
+    t0 = t1
+  end subroutine lap
+
+  real(C_DOUBLE) function stamp()
+    stamp = 0.0d0
+    if (st_on > 0) stamp = wclock()
+  end function stamp
+
+  real(C_DOUBLE) function wclock()
+    integer(8) :: c, rate
+    call system_clock(c, rate)
+    wclock = real(c, C_DOUBLE)/real(rate, C_DOUBLE)
+  end function wclock
+
+  subroutine pipe_solve_timing_reset()
+    tst = 0.0d0; nst_calls = 0
+  end subroutine pipe_solve_timing_reset
+
+  ! Every rank's line, printed by rank 0 of MPI_COMM_WORLD, in ms per call.
+  subroutine pipe_solve_timing_report(world_rank)
+    integer, intent(in) :: world_rank
+    real(C_DOUBLE), allocatable :: all(:, :)
+    integer :: nproc, ierr, r
+    if (st_on <= 0 .or. nst_calls == 0) return
+    call MPI_Comm_size(MPI_COMM_WORLD, nproc, ierr)
+    allocate (all(NST, 0:nproc - 1))
+    call MPI_Gather(1.0d3*tst/nst_calls, NST, MPI_DOUBLE_PRECISION, all, NST, MPI_DOUBLE_PRECISION, 0, &
+                    MPI_COMM_WORLD, ierr)
+    if (world_rank == 0) then
+      write (*, '(A)') 'PIPE_SOLVE_TIMING rank: wait_above factor wait_below backsub sends+ghost store (ms/call)'
+      do r = 0, nproc - 1
+        write (*, '(A,I4,6F10.3)') 'PIPE_SOLVE_TIMING ', r, all(:, r)
+      end do
+    end if
+  end subroutine pipe_solve_timing_report
+
   subroutine free_layout()
     if (.not. have_layout) return
     !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
@@ -277,7 +331,12 @@ contains
     integer :: ierr, nreq
     integer(C_INT) :: ib, lfirst, llast, n0, n1
     type(MPI_Request), allocatable :: req(:)
+    real(C_DOUBLE) :: t0
 
+    if (st_on < 0) then
+      if (.not. env_int('CHANNEL_PIPE_SOLVE_TIMING', st_on)) st_on = 0
+    end if
+    nst_calls = nst_calls + 1
     call make_layout()
     allocate (req(2*nbat))
 
@@ -285,10 +344,14 @@ contains
     nreq = 0
     do ib = 0, nbat - 1
       lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      t0 = stamp()
       if (.not. py_last) then
         n0 = bo_dr(ib); n1 = bo_dr(ib + 1)
         call MPI_Recv(b_dr(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, &
                       MPI_STATUS_IGNORE, ierr)
+      end if
+      call lap(1, t0)
+      if (.not. py_last) then
         !$omp target update to(b_dr(n0 + 1:n1))
       end if
       call factorise_lines(lfirst, llast, lambda)
@@ -300,16 +363,21 @@ contains
         call MPI_Isend(b_ds(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, &
                        req(nreq), ierr)
       end if
+      call lap(2, t0)
     end do
     if (allocated(ucorrA)) call keep_mean_line()
 
     ! axis -> wall, batch by batch
     do ib = 0, nbat - 1
       lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      t0 = stamp()
       if (.not. py_first) then
         n0 = bo_ur(ib); n1 = bo_ur(ib + 1)
         call MPI_Recv(b_ur(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, &
                       MPI_STATUS_IGNORE, ierr)
+      end if
+      call lap(3, t0)
+      if (.not. py_first) then
         !$omp target update to(b_ur(n0 + 1:n1))
       end if
       call backsubstitute_lines(lfirst, llast)
@@ -321,7 +389,9 @@ contains
         call MPI_Isend(b_us(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, &
                        req(nreq), ierr)
       end if
+      call lap(4, t0)
     end do
+    t0 = stamp()
     ! (one y rank: no MPI call at all, the solve tests run without MPI_Init)
     if (nreq > 0) call MPI_Waitall(nreq, req(1:nreq), MPI_STATUSES_IGNORE, ierr)
 
@@ -339,7 +409,9 @@ contains
       call unpack_ghost()
     end if
 
+    call lap(5, t0)
     call store_lines()
+    call lap(6, t0)
   end subroutine pipe_linsolve_run
 
   ! Per line, from the wall towards the axis, node by node: the node's rows
