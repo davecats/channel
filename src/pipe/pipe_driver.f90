@@ -236,6 +236,13 @@ contains
       write (*, '(F12.6,2X,ES16.9,2X,F10.6,2X,F10.6,2X,ES19.12,2X,F10.6,2X,ES12.5)') &
         time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
     end if
+    ! a diverged field (en and cflm are the same on every rank): stop rather than
+    ! loop with deltat -> 0 until the time limit
+    if (.not. (abs(en) < 1.0d30 .and. abs(cflm) < 1.0d30) .or. .not. (deltat > 1.0d-10)) then
+      if (has_terminal) print '(a,es12.4,a,es12.4,a,es12.4)', ' pipe: diverged at time ', time, &
+        ': energy ', en, ', deltat ', deltat
+      error stop 2
+    end if
 
     if (time > 0 .and. floor((time + deltat/2)/dt_field) > floor((time - deltat/2)/dt_field)) then
       nfield = nfield + 1
