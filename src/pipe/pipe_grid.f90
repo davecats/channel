@@ -44,6 +44,12 @@ module pipe_grid
 
   ! 1/r per row (0 on the axis), for iy = -1..ny+1.
   real(C_DOUBLE), allocatable, save :: rinv(:)
+  ! CHANNEL_PIPE_AXIS=limit (axis_limit): in the equations of row 1, the axis
+  ! value of f/r for an f that vanishes linearly at the axis (u for |m| = 1;
+  ! v, w for m = 0 and |m| = 2) is f'(0) = axq(1) f(1) + axq(2) f(2) (the fit
+  ! a r + b r^3), not 0 (dns-pipe, rinv(0) = 0: first order at the axis).
+  logical, save :: axis_limit = .false.
+  real(C_DOUBLE), save :: axq(2) = 0.0d0
 
   ! The rows this rank owns in y: py_lo..py_hi (channel_grid's ny0..nyN, plus
   ! the axis row 0 on the first y rank; the wall row ny belongs to the last y

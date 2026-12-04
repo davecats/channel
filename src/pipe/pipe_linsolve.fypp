@@ -506,20 +506,22 @@ contains
     real(C_DOUBLE), intent(in) :: lambda
     real(C_DOUBLE) :: nd(0:NV - 1, -BW:BW), cur(-BW:BW), wl(BW, -BW:-1)
     real(C_DOUBLE) :: Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
-    real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni, tv
+    real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni, tv, l_q1, l_q2, ca, cx
+    logical :: l_axl
     complex(C_DOUBLE_COMPLEX) :: xd(0:NV - 1), xw(BW), tc(0:NV - 1), sc, b
     integer(C_INT) :: l, q, ib, ix, m, n0, o, iy, ia, sub, row
     integer(C_INT) :: l_a, l_b, l_lo, l_hi, l_ny, l_top, l_mean
     logical :: l_last, closure, keepmean
     l_a = lfirst; l_b = llast; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1
     l_last = py_last; l_alfa0 = alfa0; l_lam = lambda; l_ni = ni
+    l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
     l_mean = 0
     if (allocated(ucorrA)) l_mean = lmean
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, prhs, pder, rinv, ucorrAbc, ucw, &
-    !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_last, l_alfa0, l_lam, l_ni, l_mean) &
+    !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_last, l_alfa0, l_lam, l_ni, l_mean, l_axl, l_q1, l_q2) &
     !$omp private(l, q, ib, ix, m, n0, o, iy, ia, sub, row, closure, keepmean, &
-    !$omp         nd, cur, wl, Mm, t, piv, s, dcm, alpha, d0, d1, drd, r, ri, lapl, rm, tv, xd, xw, tc, sc, b)
+    !$omp         nd, cur, wl, Mm, t, piv, s, dcm, alpha, d0, d1, drd, r, ri, lapl, rm, tv, xd, xw, tc, sc, b, ca, cx)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       ix = lix(l); m = lm(l); n0 = ln0(l)
@@ -598,6 +600,25 @@ contains
               nd(${PW}$, ${oj + PV - PW}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
               nd(${PW}$, ${oj + PW - PW}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
 #:endfor
+            ! CHANNEL_PIPE_AXIS=limit: the axis values of the viscous f/r terms of
+            ! row 1 from f'(0) = q1 f(1) + q2 f(2) (offsets 0 and NV)
+            if (l_axl .and. ia == 1 .and. iy0(m) == 0) then
+              d0 = pder(1, 0, -1)
+              if (abs(m) == 1) then
+                ca = l_lam*l_ni*d0*rm**2
+                nd(${PU}$, 0) = nd(${PU}$, 0) + ca*l_q1
+                nd(${PU}$, ${NV}$) = nd(${PU}$, ${NV}$) + ca*l_q2
+              else if (abs(m) == 0 .or. abs(m) == 2) then
+                ca = l_lam*l_ni*d0*(rm**2 + 1)
+                cx = -(l_lam*l_ni*2*rm*d0)
+#:for e, o in [(PV, PW), (PW, PV)]
+                nd(${e}$, 0) = nd(${e}$, 0) + ca*l_q1
+                nd(${e}$, ${NV}$) = nd(${e}$, ${NV}$) + ca*l_q2
+                nd(${e}$, ${o - e}$) = nd(${e}$, ${o - e}$) + cx*l_q1
+                nd(${e}$, ${NV + o - e}$) = nd(${e}$, ${NV + o - e}$) + cx*l_q2
+#:endfor
+              end if
+            end if
             end if
             if (ia >= n0 .and. ia <= min(l_hi, l_ny - 1)) then
 #:for k in range(PU, PW + 1)

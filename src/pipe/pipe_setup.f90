@@ -15,6 +15,7 @@ module pipe_setup
   use channel_state
   use pipe_grid
   use banded_lu, only: LUdecomp, operator(.bs.)
+  use env_options, only: env_text
 
   implicit none
   private
@@ -414,11 +415,30 @@ contains
 
   subroutine pipe_set_rinv()
     integer(C_INT) :: iy
+    character(len=64) :: mode
+    real(C_DOUBLE) :: dd
     if (allocated(rinv)) deallocate (rinv)
     allocate (rinv(-1:ny + 1))
     do iy = -1, ny + 1
       rinv(iy) = merge(1.0d0/y(iy), 0.0d0, iy > 0)
     end do
+    axis_limit = .false.; axq = 0.0d0
+    if (env_text('CHANNEL_PIPE_AXIS', mode)) then
+      select case (trim(mode))
+      case ('limit')
+        axis_limit = y(0) == 0.0d0 .and. ny >= 3
+      case ('ref', 'reference', '')
+      case default
+        print *, 'ERROR: CHANNEL_PIPE_AXIS = "', trim(mode), '": ref or limit'
+        error stop 1
+      end select
+    end if
+    if (axis_limit) then
+      ! f = a r + b r^3 through rows 1, 2: f'(0) = a
+      dd = y(1)*y(2)**3 - y(2)*y(1)**3
+      axq(1) = y(2)**3/dd
+      axq(2) = -y(1)**3/dd
+    end if
   end subroutine pipe_set_rinv
 
 end module pipe_setup

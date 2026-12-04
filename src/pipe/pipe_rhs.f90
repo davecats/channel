@@ -448,14 +448,16 @@ contains
     complex(C_DOUBLE_COMPLEX) :: d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw
     real(C_DOUBLE) :: alpha, rm, d0, d1, drd, r, ri, lapl
     integer(C_INT) :: ix, iz, iy, j, lo, hi, l_nx0, l_nxN, l_nz
-    real(C_DOUBLE) :: l_alfa0, l_ni, l_meanpx, l_dt, l_o1, l_o2, l_o3
+    real(C_DOUBLE) :: l_alfa0, l_ni, l_meanpx, l_dt, l_o1, l_o2, l_o3, l_q1, l_q2
+    logical :: l_axl
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
     lo = py_lo; hi = min(py_hi, ny - 1)
     l_nx0 = nx0; l_nxN = nxN; l_nz = nz
     l_alfa0 = alfa0; l_ni = ni; l_meanpx = meanpx; l_dt = deltat; l_o1 = o1; l_o2 = o2; l_o3 = o3
+    l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
     !$omp target teams distribute parallel do collapse(3) default(none) &
     !$omp shared(prhs, pold, V, rhs_stash, pder, y, rinv, iy0, l_nx0, l_nxN, l_nz, lo, hi, l_alfa0, l_ni, &
-    !$omp        l_meanpx, l_dt, l_o1, l_o2, l_o3) &
+    !$omp        l_meanpx, l_dt, l_o1, l_o2, l_o3, l_axl, l_q1, l_q2) &
     !$omp private(ix, iz, iy, j, alpha, rm, d0, d1, drd, r, ri, lapl, u, iv, w, uu, vv, ww, uv, vw, uw, &
     !$omp         d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw)
     do ix = l_nx0, l_nxN
@@ -485,6 +487,18 @@ contains
             exw = exw + (-I1*alpha*d0*r*uw - (d1*r + d0)*vw - I1*rm*d0*ww)
             if (ix == 0 .and. iz == 0) exu = exu + d0*r*l_meanpx
           end do
+          ! CHANNEL_PIPE_AXIS=limit: the axis values of the viscous f/r terms of row 1
+          if (l_axl .and. iy == 1 .and. iy0(iz) == 0) then
+            d0 = pder(1, 0, -1)
+            if (abs(iz) == 1) then
+              imu = imu - l_ni*d0*rm**2*(l_q1*V(1, iz, ix, 1) + l_q2*V(2, iz, ix, 1))
+            else if (abs(iz) == 0 .or. abs(iz) == 2) then
+              u = I1*(l_q1*V(1, iz, ix, 2) + l_q2*V(2, iz, ix, 2))    ! (iv)'(0)
+              w = l_q1*V(1, iz, ix, 3) + l_q2*V(2, iz, ix, 3)         ! w'(0)
+              imv = imv + l_ni*d0*(-(rm**2 + 1)*u + 2*rm*w)
+              imw = imw + l_ni*d0*(-(rm**2 + 1)*w + 2*rm*u)
+            end if
+          end if
           prhs(iy, iz, ix, 1) = d0vu + l_dt*(l_o1*imu + l_o2*exu - pold(iy, iz, ix, 1))/60.0d0
           prhs(iy, iz, ix, 2) = d0vv + l_dt*(l_o1*imv + l_o2*exv - pold(iy, iz, ix, 2))/60.0d0
           prhs(iy, iz, ix, 3) = d0vw + l_dt*(l_o1*imw + l_o2*exw - pold(iy, iz, ix, 3))/60.0d0
