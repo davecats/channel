@@ -107,8 +107,13 @@ module pipe_linsolve
   integer(C_INT), save :: n_dr = 0, n_ds = 0, n_ur = 0, n_us = 0, n_gs = 0, n_gr = 0
   integer(C_INT), allocatable, save :: lix(:), lm(:), ln0(:), off_dr(:), off_ds(:), off_ur(:), off_gs(:)
   integer(C_INT), allocatable, save :: gix(:), giz(:)
-  real(C_DOUBLE), allocatable, save :: LA(:, :, :), LABC(:, :, :)
-  complex(C_DOUBLE_COMPLEX), allocatable, save :: LX(:, :), LXBC(:, :)
+  ! LA(q, j, r, ib) and LX(q, r, ib) hold line l = CB*c + q of block c: the
+  ! lanes of a wavefront are neighbouring words and walk contiguous memory
+  ! row by row (with the line alone as fastest index, each row of a thread
+  ! was a megabyte from the next and the kernels ran at TLB-miss speed).
+  integer, parameter :: CB = 64
+  real(C_DOUBLE), allocatable, save :: LA(:, :, :, :), LABC(:, :, :)
+  complex(C_DOUBLE_COMPLEX), allocatable, save :: LX(:, :, :), LXBC(:, :)
   real(C_DOUBLE), allocatable, save :: b_dr(:), b_ds(:), b_ur(:), b_us(:), b_gs(:), b_gr(:)
 
 contains
@@ -182,7 +187,7 @@ contains
       end do
     end if
     n_gr = 2*NV*ngr
-    allocate (LA(max(1, nl), NV*py_lo:rhi, -BW:BW), LX(max(1, nl), NV*(py_lo - 1):rhi))
+    allocate (LA(CB, -BW:BW, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB), LX(CB, NV*(py_lo - 1):rhi, 0:(max(1, nl) - 1)/CB))
     allocate (LABC(max(1, nl), 0:NV - 1, -BW:BW), LXBC(max(1, nl), 0:NV - 1))
     allocate (b_dr(max(1, n_dr)), b_ds(max(1, n_ds)), b_ur(max(1, n_ur)), b_us(max(1, n_us)))
     allocate (b_gs(max(1, n_gs)), b_gr(max(1, n_gr)))
@@ -271,32 +276,33 @@ contains
   subroutine assemble_lines(lambda)
     real(C_DOUBLE), intent(in) :: lambda
     real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni
-    integer(C_INT) :: l, ix, m, n0, iy, j, k, row, o, rr, l_nl, l_lo, l_hi, l_ny, l_rhi
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, j, k, row, o, rr, l_nl, l_lo, l_hi, l_ny, l_rhi
     logical :: l_last
     l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_rhi = NV*(py_hi + 1) + NV - 1; l_last = py_last
     l_lam = lambda; l_alfa0 = alfa0; l_ni = ni
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, iy0, prhs, V, pder, y, rinv, &
     !$omp        l_nl, l_lo, l_hi, l_ny, l_rhi, l_last, l_lam, l_alfa0, l_ni) &
-    !$omp private(l, ix, m, n0, iy, j, k, row, o, rr, alpha, d0, d1, drd, r, ri, lapl, rm)
+    !$omp private(l, q, ib, ix, m, n0, iy, j, k, row, o, rr, alpha, d0, d1, drd, r, ri, lapl, rm)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       ix = lix(l); m = lm(l); n0 = ln0(l)
       do rr = NV*n0, l_rhi
         do j = -BW, BW
-          LA(l, rr, j) = 0.0d0
+          LA(q, j, rr, ib) = 0.0d0
         end do
       end do
       do rr = NV*(l_lo - 1), l_rhi
-        LX(l, rr) = 0.0d0
+        LX(q, rr, ib) = 0.0d0
       end do
       do iy = n0, min(l_hi, l_ny - 1)
         do k = PU, PW
-          LX(l, NV*iy + k) = prhs(iy, m, ix, k)
+          LX(q, NV*iy + k, ib) = prhs(iy, m, ix, k)
         end do
       end do
       if (l_last) then
         do k = PU, PW
-          LX(l, NV*l_ny + k) = V(l_ny, m, ix, k)
+          LX(q, NV*l_ny + k, ib) = V(l_ny, m, ix, k)
         end do
       end if
       alpha = ix*l_alfa0
@@ -309,32 +315,32 @@ contains
           o = NV*j
           ! continuity: d0 (alpha r u + m w) - d1 r (i v)
           row = NV*iy + PP
-          LA(l, row, o + PU - PP) = d0*alpha*r
-          LA(l, row, o + PV - PP) = -(d1*r)
-          LA(l, row, o + PW - PP) = d0*rm
+          LA(q, o + PU - PP, row, ib) = d0*alpha*r
+          LA(q, o + PV - PP, row, ib) = -(d1*r)
+          LA(q, o + PW - PP, row, ib) = d0*rm
           ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
           row = NV*iy + PU
-          LA(l, row, o + PP - PU) = l_lam*(alpha*d0*r)
-          LA(l, row, o + PU - PU) = d0*r - l_lam*(l_ni*lapl)
+          LA(q, o + PP - PU, row, ib) = l_lam*(alpha*d0*r)
+          LA(q, o + PU - PU, row, ib) = d0*r - l_lam*(l_ni*lapl)
           ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
           row = NV*iy + PV
-          LA(l, row, o + PP - PV) = l_lam*(d1*r - d0)
-          LA(l, row, o + PV - PV) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
-          LA(l, row, o + PW - PV) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+          LA(q, o + PP - PV, row, ib) = l_lam*(d1*r - d0)
+          LA(q, o + PV - PV, row, ib) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+          LA(q, o + PW - PV, row, ib) = -(l_lam*(l_ni*(2*rm*d0*ri)))
           ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
           row = NV*iy + PW
-          LA(l, row, o + PP - PW) = l_lam*(rm*d0)
-          LA(l, row, o + PV - PW) = -(l_lam*(l_ni*(2*rm*d0*ri)))
-          LA(l, row, o + PW - PW) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+          LA(q, o + PP - PW, row, ib) = l_lam*(rm*d0)
+          LA(q, o + PV - PW, row, ib) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+          LA(q, o + PW - PW, row, ib) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
         end do
       end do
       ! the equations of this rank's first node, for the axis closure below
       if (iy0(m) == l_lo - 1) then
         do k = 0, NV - 1
           do j = -BW, BW
-            LABC(l, k, j) = LA(l, NV*l_lo + k, j)
+            LABC(l, k, j) = LA(q, j, NV*l_lo + k, ib)
           end do
-          LXBC(l, k) = LX(l, NV*l_lo + k)
+          LXBC(l, k) = LX(q, NV*l_lo + k, ib)
         end do
       end if
     end do
@@ -348,7 +354,7 @@ contains
   subroutine factorise_lines()
     real(C_DOUBLE) :: abc(0:NV - 1, -BW:BW), Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
     complex(C_DOUBLE_COMPLEX) :: xbc(0:NV - 1), tc(0:NV - 1), sc, b
-    integer(C_INT) :: l, ix, m, n0, rlo, k, j, c, i, o, rv, rk, l_nl, l_lo, l_hi, l_ny, l_top, l_rhi
+    integer(C_INT) :: l, q, ib, ix, m, n0, rlo, k, j, c, i, o, rv, rk, l_nl, l_lo, l_hi, l_ny, l_top, l_rhi
     real(C_DOUBLE) :: l_alfa0
     logical :: l_last
     l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_rhi = NV*(py_hi + 1) + NV - 1
@@ -356,25 +362,26 @@ contains
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, ucorrAbc, &
     !$omp        l_nl, l_lo, l_hi, l_ny, l_top, l_rhi, l_last, l_alfa0) &
-    !$omp private(l, ix, m, n0, rlo, k, j, c, i, o, rv, rk, abc, Mm, t, piv, s, dcm, xbc, tc, sc, b)
+    !$omp private(l, q, ib, ix, m, n0, rlo, k, j, c, i, o, rv, rk, abc, Mm, t, piv, s, dcm, xbc, tc, sc, b)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       ix = lix(l); m = lm(l); n0 = ln0(l); rlo = NV*n0
       if (.not. l_last) then
         o = off_dr(l)
         do k = 0, NV - 1
           do j = -BW, BW
-            LA(l, NV*l_top + k, j) = b_dr(o + k*(2*BW + 1) + j + BW + 1)
+            LA(q, j, NV*l_top + k, ib) = b_dr(o + k*(2*BW + 1) + j + BW + 1)
           end do
-          LX(l, NV*l_top + k) = dcmplx(b_dr(o + NODE + 2*k + 1), b_dr(o + NODE + 2*k + 2))
+          LX(q, NV*l_top + k, ib) = dcmplx(b_dr(o + NODE + 2*k + 1), b_dr(o + NODE + 2*k + 2))
         end do
       end if
       if (iy0(m) >= l_lo) then
         if (iy0(m) < l_hi) then
           do k = 0, NV - 1
             do j = -BW, BW
-              abc(k, j) = LA(l, NV*(iy0(m) + 1) + k, j)
+              abc(k, j) = LA(q, j, NV*(iy0(m) + 1) + k, ib)
             end do
-            xbc(k) = LX(l, NV*(iy0(m) + 1) + k)
+            xbc(k) = LX(q, NV*(iy0(m) + 1) + k, ib)
           end do
         else
           o = off_dr(l) + SLOT
@@ -450,65 +457,65 @@ contains
         end do
         do k = 0, NV - 1
           dcm = dc(abs(m), k, 2)
-          LA(l, k + NV*n0, 0) = dc(abs(m), k, 0)
-          LA(l, k + NV*n0, NV) = dc(abs(m), k, 1)
+          LA(q, 0, k + NV*n0, ib) = dc(abs(m), k, 0)
+          LA(q, NV, k + NV*n0, ib) = dc(abs(m), k, 1)
           do c = 0, 2*NV - 1
-            LA(l, k + NV*n0, c - k) = LA(l, k + NV*n0, c - k) - dcm*t(k, c)
+            LA(q, c - k, k + NV*n0, ib) = LA(q, c - k, k + NV*n0, ib) - dcm*t(k, c)
           end do
-          LX(l, k + NV*n0) = -dcm*tc(k)
+          LX(q, k + NV*n0, ib) = -dcm*tc(k)
         end do
       end if
       if (l_last .and. .not. (ix == 0 .and. m == 0)) then
         rv = PV + NV*(l_ny - 1)
         do k = PU, PW, PW - PU
           rk = k + NV*(l_ny - 1)
-          piv = LA(l, rk, PP - k + NV)/LA(l, rv, PP - PV + NV)
+          piv = LA(q, PP - k + NV, rk, ib)/LA(q, PP - PV + NV, rv, ib)
           do c = -NV, 2*NV - 1
-            LA(l, rk, c - k) = LA(l, rk, c - k) - piv*LA(l, rv, c - PV)
+            LA(q, c - k, rk, ib) = LA(q, c - k, rk, ib) - piv*LA(q, c - PV, rv, ib)
           end do
-          LX(l, rk) = LX(l, rk) - piv*LX(l, rv)
+          LX(q, rk, ib) = LX(q, rk, ib) - piv*LX(q, rv, ib)
         end do
         do j = -BW, BW
-          LA(l, rv, j) = 0.0d0
+          LA(q, j, rv, ib) = 0.0d0
         end do
-        LA(l, rv, -NV) = d1n(-1); LA(l, rv, 0) = d1n(0); LA(l, rv, NV) = d1n(1)
+        LA(q, -NV, rv, ib) = d1n(-1); LA(q, 0, rv, ib) = d1n(0); LA(q, NV, rv, ib) = d1n(1)
         b = -dcmplx(0.0d0, ix*l_alfa0)*V(l_ny, m, ix, 1) - dcmplx(0.0d0, real(m, C_DOUBLE))*V(l_ny, m, ix, 3)/y(l_ny) &
             - (d1n(1) + 1/y(l_ny))*V(l_ny, m, ix, 2)
-        LX(l, rv) = b
+        LX(q, rv, ib) = b
       end if
       ! LUdecompStep
       do i = l_rhi - NV, rlo, -1
         do k = min(BW, l_rhi - i), 1, -1
-          piv = LA(l, i, k)
+          piv = LA(q, k, i, ib)
           do j = -1, -BW, -1
-            LA(l, i, j + k) = LA(l, i, j + k) - piv*LA(l, i + k, j)
+            LA(q, j + k, i, ib) = LA(q, j + k, i, ib) - piv*LA(q, j, i + k, ib)
           end do
         end do
-        piv = 1/LA(l, i, 0)
-        LA(l, i, 0) = piv
+        piv = 1/LA(q, 0, i, ib)
+        LA(q, 0, i, ib) = piv
         do j = -BW, -1
-          LA(l, i, j) = LA(l, i, j)*piv
+          LA(q, j, i, ib) = LA(q, j, i, ib)*piv
         end do
       end do
       ! LeftLUDivStep1
       do i = l_rhi - NV, rlo, -1
-        sc = LX(l, i)
+        sc = LX(q, i, ib)
         do j = min(BW, l_rhi - i), 1, -1
-          sc = sc - LA(l, i, j)*LX(l, i + j)
+          sc = sc - LA(q, j, i, ib)*LX(q, i + j, ib)
         end do
-        LX(l, i) = sc*LA(l, i, 0)
+        LX(q, i, ib) = sc*LA(q, 0, i, ib)
       end do
     end do
   end subroutine factorise_lines
 
   ! The factorised band of the mean mode, for the flow-rate correction.
   subroutine keep_mean_line()
-    integer(C_INT) :: r, j, l0, r0, r1
-    l0 = lmean; r0 = ucorr_row0; r1 = NV*ucorr_top + NV - 1
-    !$omp target teams distribute parallel do collapse(2) default(none) shared(LA, ucorrA, l0, r0, r1) private(r, j)
+    integer(C_INT) :: r, j, l0, q0, c0, r0, r1
+    l0 = lmean; q0 = mod(l0 - 1, CB) + 1; c0 = (l0 - 1)/CB; r0 = ucorr_row0; r1 = NV*ucorr_top + NV - 1
+    !$omp target teams distribute parallel do collapse(2) default(none) shared(LA, ucorrA, q0, c0, r0, r1) private(r, j)
     do r = r0, r1
       do j = -BW, BW
-        ucorrA(r, j) = LA(l0, r, j)
+        ucorrA(r, j) = LA(q0, j, r, c0)
       end do
     end do
     !$omp target update from(ucorrA)
@@ -521,19 +528,20 @@ contains
   ! whose axis row is the last row of the rank below, the unfactorised first
   ! node (LABC, LXBC).
   subroutine pack_down()
-    integer(C_INT) :: l, k, j, o, l_nl, l_lo
+    integer(C_INT) :: l, q, ib, k, j, o, l_nl, l_lo
     l_nl = nl; l_lo = py_lo
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_nl, l_lo) private(l, k, j, o)
+    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_nl, l_lo) private(l, q, ib, k, j, o)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       o = off_ds(l)
       if (o < 0) cycle
       do k = 0, NV - 1
         do j = -BW, BW
-          b_ds(o + k*(2*BW + 1) + j + BW + 1) = LA(l, NV*l_lo + k, j)
+          b_ds(o + k*(2*BW + 1) + j + BW + 1) = LA(q, j, NV*l_lo + k, ib)
         end do
-        b_ds(o + NODE + 2*k + 1) = dreal(LX(l, NV*l_lo + k))
-        b_ds(o + NODE + 2*k + 2) = dimag(LX(l, NV*l_lo + k))
+        b_ds(o + NODE + 2*k + 1) = dreal(LX(q, NV*l_lo + k, ib))
+        b_ds(o + NODE + 2*k + 2) = dimag(LX(q, NV*l_lo + k, ib))
       end do
       if (iy0(lm(l)) == l_lo - 1) then
         o = o + SLOT
@@ -551,54 +559,57 @@ contains
   ! LeftLUDivStep2 per line, from the last node of the rank below (when the
   ! line reaches it) up to the top node.
   subroutine backsubstitute_lines()
-    integer(C_INT) :: l, k, j, i, o, rlo, xlo, l_nl, l_rhi
+    integer(C_INT) :: l, q, ib, k, j, i, o, rlo, xlo, l_nl, l_rhi
     complex(C_DOUBLE_COMPLEX) :: sc
     l_nl = nl; l_rhi = NV*(py_hi + 1) + NV - 1
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_nl, l_rhi) private(l, k, j, i, o, rlo, xlo, sc)
+    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_nl, l_rhi) private(l, q, ib, k, j, i, o, rlo, xlo, sc)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       rlo = NV*ln0(l)
       xlo = rlo
       o = off_ur(l)
       if (o >= 0) then
         do k = 0, NV - 1
-          LX(l, rlo - NV + k) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
+          LX(q, rlo - NV + k, ib) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
         end do
         xlo = rlo - NV
       end if
       do i = rlo, l_rhi
         sc = 0.0d0
         do j = max(-BW, xlo - i), -1
-          sc = sc + LA(l, i, j)*LX(l, i + j)
+          sc = sc + LA(q, j, i, ib)*LX(q, i + j, ib)
         end do
-        LX(l, i) = LX(l, i) - sc
+        LX(q, i, ib) = LX(q, i, ib) - sc
       end do
     end do
   end subroutine backsubstitute_lines
 
   ! The solution on the last own node, every line.
   subroutine pack_up()
-    integer(C_INT) :: l, k, l_nl, l_hi
+    integer(C_INT) :: l, q, ib, k, l_nl, l_hi
     l_nl = nl; l_hi = py_hi
-    !$omp target teams distribute parallel do default(none) shared(LX, b_us, l_nl, l_hi) private(l, k)
+    !$omp target teams distribute parallel do default(none) shared(LX, b_us, l_nl, l_hi) private(l, q, ib, k)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       do k = 0, NV - 1
-        b_us(2*NV*(l - 1) + 2*k + 1) = dreal(LX(l, NV*l_hi + k))
-        b_us(2*NV*(l - 1) + 2*k + 2) = dimag(LX(l, NV*l_hi + k))
+        b_us(2*NV*(l - 1) + 2*k + 1) = dreal(LX(q, NV*l_hi + k, ib))
+        b_us(2*NV*(l - 1) + 2*k + 2) = dimag(LX(q, NV*l_hi + k, ib))
       end do
     end do
   end subroutine pack_up
 
   subroutine pack_ghost()
-    integer(C_INT) :: l, k, o, l_nl, l_lo
+    integer(C_INT) :: l, q, ib, k, o, l_nl, l_lo
     l_nl = nl; l_lo = py_lo
-    !$omp target teams distribute parallel do default(none) shared(LX, off_gs, b_gs, l_nl, l_lo) private(l, k, o)
+    !$omp target teams distribute parallel do default(none) shared(LX, off_gs, b_gs, l_nl, l_lo) private(l, q, ib, k, o)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       o = off_gs(l)
       if (o < 0) cycle
       do k = 0, NV - 1
-        b_gs(o + 2*k + 1) = dreal(LX(l, NV*l_lo + k))
-        b_gs(o + 2*k + 2) = dimag(LX(l, NV*l_lo + k))
+        b_gs(o + 2*k + 1) = dreal(LX(q, NV*l_lo + k, ib))
+        b_gs(o + 2*k + 2) = dimag(LX(q, NV*l_lo + k, ib))
       end do
     end do
   end subroutine pack_ghost
@@ -621,20 +632,21 @@ contains
 
   ! V on py_lo-1 (where the line reaches below)..top.
   subroutine store_lines()
-    integer(C_INT) :: l, ix, m, n0, iy, l_nl, l_lo, l_top
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top
     complex(C_DOUBLE_COMPLEX) :: c
     l_nl = nl; l_lo = py_lo; l_top = py_hi + 1
     !$omp target teams distribute parallel do default(none) shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
-    !$omp private(l, ix, m, n0, iy, c)
+    !$omp private(l, q, ib, ix, m, n0, iy, c)
     do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       ix = lix(l); m = lm(l)
       n0 = ln0(l)
       if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
       do iy = n0, l_top
-        V(iy, m, ix, 1) = LX(l, NV*iy + PU)
-        c = LX(l, NV*iy + PV)
+        V(iy, m, ix, 1) = LX(q, NV*iy + PU, ib)
+        c = LX(q, NV*iy + PV, ib)
         V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
-        V(iy, m, ix, 3) = LX(l, NV*iy + PW)
+        V(iy, m, ix, 3) = LX(q, NV*iy + PW, ib)
       end do
     end do
   end subroutine store_lines
