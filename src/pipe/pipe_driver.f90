@@ -15,7 +15,7 @@
 ! CHANNEL_PIPE_TIMING=1 prints the mean wall time per step of each stage from
 ! the third step on (maximum over the ranks) at the end.
 !
-! Ranks in y: CHANNEL_NPY, split by CHANNEL_PIPE_YSPLIT (pipe_ysplit_rows);
+! Ranks in y: CHANNEL_NPY, split by CHANNEL_PIPE_YSPLIT (pipe_ysplit_rows, default cost);
 ! the ranks of a y slab share x through channel's transposes.
 module pipe_driver
 
@@ -79,9 +79,9 @@ contains
     call pipe_transform_sizes()
     if (.not. env_int('CHANNEL_NPY', npy_env)) npy_env = 1
     overlapping = .false.
-    ! the y split: CHANNEL_PIPE_YSPLIT = uniform (default), fft, or a list of
+    ! the y split: CHANNEL_PIPE_YSPLIT = cost (default), uniform, fft, cost:f, or a list of
     ! the first rows of y ranks 1..npy-1
-    if (.not. env_text('CHANNEL_PIPE_YSPLIT', ysplit)) ysplit = 'uniform'
+    if (.not. env_text('CHANNEL_PIPE_YSPLIT', ysplit)) ysplit = 'cost'
     allocate (yfirst(0:npy_env))
     call pipe_ysplit_rows(trim(ysplit), npy_env, yfirst)
     if (iproc == 0 .and. npy_env > 1) print '(a,a,a,*(1x,i0))', ' y split ', trim(ysplit), ': first rows', yfirst
