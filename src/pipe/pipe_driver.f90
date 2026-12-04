@@ -12,6 +12,9 @@
 ! fluctuations, CFL*deltat, deltat), adapts deltat when cflmax is set, and
 ! writes vfield<n>.dat whenever time crosses a multiple of dt_field.
 !
+! CHANNEL_PIPE_TIMING=1 prints the mean wall time per step of each stage from
+! the third step on (maximum over the ranks) at the end.
+!
 ! Ranks in y: CHANNEL_NPY, split by CHANNEL_PIPE_YSPLIT (pipe_ysplit_rows);
 ! the ranks of a y slab share x through channel's transposes.
 module pipe_driver
@@ -39,6 +42,11 @@ module pipe_driver
   integer, save :: runtime_unit = 0, nfield = 0
   logical, save :: runtime_open = .false.     ! newunit numbers are negative
   real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
+  ! stage timers: outstats, buildrhs, linsolve, flow rate, whole step
+  integer, parameter :: NT = 5
+  real(C_DOUBLE), save :: tstage(NT) = 0.0d0
+  integer, save :: nsteps = 0, ntimed = 0
+  character(len=9), parameter :: tname(NT) = ['outstats ', 'buildrhs ', 'linsolve ', 'flowrate ', 'step     ']
 
 contains
 
@@ -114,19 +122,49 @@ contains
 
   subroutine pipe_timeloop()
     integer(C_INT) :: k
+    real(C_DOUBLE) :: t(0:NT - 1), t0, acc(NT)
     do while (time < t_max - deltat/2)
+      nsteps = nsteps + 1
+      acc = 0.0d0
+      t0 = MPI_Wtime()
       call outstats()
+      acc(1) = MPI_Wtime() - t0
       time = time + deltat
       do k = 1, 3
+        t(0) = MPI_Wtime()
         call pipe_buildrhs(k)
+        t(1) = MPI_Wtime()
         call pipe_linsolve_run(pipe_rk_implicit(k))
+        t(2) = MPI_Wtime()
         call pipe_correct_flowrate()
+        t(3) = MPI_Wtime()
+        acc(2:4) = acc(2:4) + (t(1:3) - t(0:2))
       end do
+      acc(5) = MPI_Wtime() - t0
+      if (nsteps >= 3) then
+        tstage = tstage + acc
+        ntimed = ntimed + 1
+      end if
     end do
   end subroutine pipe_timeloop
 
+  subroutine print_timing()
+    integer(C_INT) :: on
+    real(C_DOUBLE) :: tmax(NT)
+    integer :: ierr, i
+    if (.not. env_int('CHANNEL_PIPE_TIMING', on)) return
+    if (on == 0 .or. ntimed == 0) return
+    call MPI_Allreduce(tstage, tmax, NT, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+    if (has_terminal) then
+      do i = 1, NT
+        write (*, '(A,A,F12.3,A)') 'PIPE_TIMING ', tname(i), 1.0d3*tmax(i)/ntimed, ' ms/step'
+      end do
+    end if
+  end subroutine print_timing
+
   subroutine pipe_finalize()
     integer :: ierr
+    call print_timing()
     if (runtime_open) close (runtime_unit)
     runtime_open = .false.
     call pipe_rhs_free()
