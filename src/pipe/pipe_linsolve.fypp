@@ -77,6 +77,9 @@ module pipe_linsolve
   use mpi_f08
   use mpi_transpose, only: MPI_COMM_Y
   use env_options, only: env_int
+#if defined(HAVE_HIP)
+  use omp_lib, only: omp_target_alloc, omp_target_free, omp_get_default_device
+#endif
 
   implicit none
   private
@@ -142,7 +145,17 @@ module pipe_linsolve
   integer, parameter :: CB = 64
   real(C_DOUBLE), allocatable, save :: LA(:, :, :, :), LABC(:, :, :)
   complex(C_DOUBLE_COMPLEX), allocatable, save :: LX(:, :, :), LXBC(:, :)
-  real(C_DOUBLE), allocatable, save :: b_dr(:), b_ds(:), b_ur(:), b_us(:), b_gs(:), b_gr(:)
+  ! The buffers of the two sweeps: under HIP in device memory (omp_target_alloc)
+  ! and handed to MPI by device address, as channel's y pipeline does
+  ! (mpi_transpose): with HSA_XNACK=1 a mapped host array would go through a
+  ! host copy (76 MB per hop and substep at Re_tau 500, about 9 GB/s).
+#if defined(HAVE_HIP)
+  real(C_DOUBLE), pointer, save :: b_dr(:) => null(), b_ds(:) => null(), b_ur(:) => null(), b_us(:) => null()
+  type(c_ptr), save :: p_dr = c_null_ptr, p_ds = c_null_ptr, p_ur = c_null_ptr, p_us = c_null_ptr
+#else
+  real(C_DOUBLE), allocatable, save :: b_dr(:), b_ds(:), b_ur(:), b_us(:)
+#endif
+  real(C_DOUBLE), allocatable, save :: b_gs(:), b_gr(:)
 
 contains
 
@@ -218,10 +231,16 @@ contains
     call make_batches()
     allocate (LA(CB, -BW:-1, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB), LX(CB, NV*(py_lo - 1):rhi, 0:(max(1, nl) - 1)/CB))
     allocate (LABC(max(1, nl), 0:NV - 1, -BW:BW), LXBC(max(1, nl), 0:NV - 1))
+#if defined(HAVE_HIP)
+    call device_buffer(p_dr, b_dr, n_dr); call device_buffer(p_ds, b_ds, n_ds)
+    call device_buffer(p_ur, b_ur, n_ur); call device_buffer(p_us, b_us, n_us)
+#else
     allocate (b_dr(max(1, n_dr)), b_ds(max(1, n_ds)), b_ur(max(1, n_ur)), b_us(max(1, n_us)))
+    !$omp target enter data map(alloc: b_dr, b_ds, b_ur, b_us)
+#endif
     allocate (b_gs(max(1, n_gs)), b_gr(max(1, n_gr)))
     !$omp target enter data map(to: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
-    !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr, ucorrAbc)
+    !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc)
     if (lmean > 0 .and. abs(meanflowx) > 1.0d-10) then
       ucorr_row0 = NV*ln0(lmean); ucorr_top = top
       allocate (ucorrA(ucorr_row0:rhi, -BW:BW), ucw(ucorr_row0:rhi, -BW:BW))
@@ -308,16 +327,36 @@ contains
     end if
   end subroutine pipe_solve_timing_report
 
+#if defined(HAVE_HIP)
+  subroutine device_buffer(p, b, n)
+    type(c_ptr), intent(out) :: p
+    real(C_DOUBLE), pointer, intent(out) :: b(:)
+    integer(C_INT), intent(in) :: n
+    p = omp_target_alloc(int(max(1, n), c_size_t)*8_c_size_t, omp_get_default_device())
+    if (.not. c_associated(p)) error stop 'pipe_linsolve: omp_target_alloc of a message buffer failed'
+    call c_f_pointer(p, b, [max(1, n)])
+  end subroutine device_buffer
+
+#endif
   subroutine free_layout()
     if (.not. have_layout) return
     !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
-    !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr, ucorrAbc)
+    !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc)
+#if defined(HAVE_HIP)
+    call omp_target_free(p_dr, omp_get_default_device()); call omp_target_free(p_ds, omp_get_default_device())
+    call omp_target_free(p_ur, omp_get_default_device()); call omp_target_free(p_us, omp_get_default_device())
+    p_dr = c_null_ptr; p_ds = c_null_ptr; p_ur = c_null_ptr; p_us = c_null_ptr
+    nullify (b_dr, b_ds, b_ur, b_us)
+#else
+    !$omp target exit data map(delete: b_dr, b_ds, b_ur, b_us)
+    deallocate (b_dr, b_ds, b_ur, b_us)
+#endif
     !$omp target exit data map(delete: ucw)
     deallocate (ucw)
     if (allocated(ucorrA)) deallocate (ucorrA)
     deallocate (lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
     deallocate (bat_l, bo_dr, bo_ds, bo_ur, bo_us)
-    deallocate (LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr)
+    deallocate (LA, LX, LABC, LXBC, b_gs, b_gr)
     have_layout = .false.
   end subroutine free_layout
 
@@ -347,21 +386,37 @@ contains
       t0 = stamp()
       if (.not. py_last) then
         n0 = bo_dr(ib); n1 = bo_dr(ib + 1)
-        call MPI_Recv(b_dr(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, &
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(b_dr)
+#endif
+        call MPI_Recv(b_dr(n0 + 1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, &
                       MPI_STATUS_IGNORE, ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#endif
       end if
       call lap(1, t0)
       if (.not. py_last) then
+#if !defined(HAVE_HIP)
         !$omp target update to(b_dr(n0 + 1:n1))
+#endif
       end if
       call factorise_lines(lfirst, llast, lambda)
       if (.not. py_first) then
         n0 = bo_ds(ib); n1 = bo_ds(ib + 1)
         call pack_down(lfirst, llast)
+#if !defined(HAVE_HIP)
         !$omp target update from(b_ds(n0 + 1:n1))
+#endif
         nreq = nreq + 1
-        call MPI_Isend(b_ds(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, &
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(b_ds)
+#endif
+        call MPI_Isend(b_ds(n0 + 1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, &
                        req(nreq), ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#endif
       end if
       call lap(2, t0)
     end do
@@ -373,21 +428,37 @@ contains
       t0 = stamp()
       if (.not. py_first) then
         n0 = bo_ur(ib); n1 = bo_ur(ib + 1)
-        call MPI_Recv(b_ur(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, &
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(b_ur)
+#endif
+        call MPI_Recv(b_ur(n0 + 1), n1 - n0, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, &
                       MPI_STATUS_IGNORE, ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#endif
       end if
       call lap(3, t0)
       if (.not. py_first) then
+#if !defined(HAVE_HIP)
         !$omp target update to(b_ur(n0 + 1:n1))
+#endif
       end if
       call backsubstitute_lines(lfirst, llast)
       if (.not. py_last) then
         n0 = bo_us(ib); n1 = bo_us(ib + 1)
         call pack_up(lfirst, llast)
+#if !defined(HAVE_HIP)
         !$omp target update from(b_us(n0 + 1:n1))
+#endif
         nreq = nreq + 1
-        call MPI_Isend(b_us(n0 + 1:n1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, &
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(b_us)
+#endif
+        call MPI_Isend(b_us(n0 + 1), n1 - n0, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, &
                        req(nreq), ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#endif
       end if
       call lap(4, t0)
     end do
