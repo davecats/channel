@@ -134,6 +134,7 @@ contains
     call MPI_Finalize(ierr)
   end subroutine pipe_finalize
 
+  ! Reads V on the host: it copies the device's V first.
   subroutine outstats()
     real(C_DOUBLE), allocatable :: slice_en(:), umean(:)
     real(C_DOUBLE) :: en, cflm, s, shear
@@ -142,6 +143,7 @@ contains
     character(len=64) :: name
     complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
 
+    call pipe_V_from_device()
     allocate (slice_en(0:ny), umean(0:ny))
     slice_en = 0.0d0; umean = 0.0d0
     do iy = py_lo, min(py_hi, ny - 1)

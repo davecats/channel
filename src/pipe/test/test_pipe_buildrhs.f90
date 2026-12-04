@@ -35,10 +35,12 @@ program test_pipe_buildrhs
       call pipe_scatter(G, pold)
     end if
     call pipe_pold_to_device()
+    call pipe_V_to_device()
     call pipe_buildrhs(isub)
     allocate (Gout(0:ny, 0:nx, -nz:nz, 3))
     ! the right-hand side on the rows iy0..ny-1 (zero on iy0)
     Gout = 0
+    call pipe_prhs_from_device()
     call gather_rows(prhs, Gout)
     call read_dump_v(trim(dir)//'/rhs'//k//'.bin', Gref)
     Gref(ny, :, :, :) = 0                    ! the wall row is V there, not a right-hand side

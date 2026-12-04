@@ -53,7 +53,14 @@
 ! The lower band fills in only within the next node (the UL elimination takes
 ! its fill from the rows above), so one node per message is enough.
 !
-! CPU reference implementation, one line at a time.
+! One GPU thread per line (ix, m), each walking its rows in sequence.  The
+! line is the fastest index of the band (LA), the unknowns (LX) and the message
+! buffers' sources, so that neighbouring threads touch neighbouring words.  The
+! real and imaginary parts of the right-hand side, which dns-pipe solves one
+! after the other with the same real band, are one complex unknown here: the
+! arithmetic per part is the same.  Messages are packed and unpacked on the
+! device; MPI sends host copies.  V and prhs are used where they are: on the
+! device when pipe_rhs has mapped them, by implicit mapping otherwise.
 module pipe_linsolve
 
   use, intrinsic :: iso_c_binding
@@ -61,7 +68,6 @@ module pipe_linsolve
   use channel_state
   use pipe_grid
   use pipe_fields, only: prhs
-  use banded_lu, only: LUdecomp, operator(.bs.)
   use mpi_f08
   use mpi_transpose, only: MPI_COMM_Y
 
@@ -73,6 +79,9 @@ module pipe_linsolve
 
   integer, parameter :: NV = 4, BW = 2*NV - 1
   integer, parameter :: PP = 0, PU = 1, PV = 2, PW = 3
+  ! message slots: a node of the band (NV rows of 2*BW+1) and its unknowns
+  ! (NV complex numbers as 2*NV reals)
+  integer, parameter :: NODE = NV*(2*BW + 1), SLOT = NODE + 2*NV
 
   ! The factorised system of the mean mode (ix = 0, m = 0) and the rows of its
   ! first interior node before factorisation, kept for the flow-rate correction.
@@ -82,344 +91,553 @@ module pipe_linsolve
 
   integer, parameter :: TAG_DOWN = 711, TAG_UP = 712, TAG_GHOST = 713
 
+  ! The lines reaching this rank (iy0(m) <= py_hi), ix outer and m inner, their
+  ! first own node ln0 = max(iy0, py_lo), and the offsets of their slots in
+  ! the messages (-1: not in that message):
+  !   off_dr  from the rank above, wall -> axis (each line; one more slot for
+  !           the axis closure of lines with iy0 = py_hi)
+  !   off_ds  to the rank below, wall -> axis (lines with iy0 <= py_lo - 1)
+  !   off_ur  from the rank below, axis -> wall (lines with iy0 <= py_lo - 1)
+  !   off_gs  to the rank below, the axis rows of lines with iy0 = py_lo
+  ! The message to the rank above holds every line, 2*NV reals each; gix/giz
+  ! list the lines with iy0 = py_hi + 1, whose axis row the rank above sends.
+  logical, save :: have_layout = .false.
+  integer(C_INT), save :: lay_lo = -1, lay_hi = -1, lay_nx0 = -1, lay_nxN = -1, lay_nz = -1, lay_ny = -1
+  integer(C_INT), save :: nl = 0, ngr = 0, lmean = 0
+  integer(C_INT), save :: n_dr = 0, n_ds = 0, n_ur = 0, n_us = 0, n_gs = 0, n_gr = 0
+  integer(C_INT), allocatable, save :: lix(:), lm(:), ln0(:), off_dr(:), off_ds(:), off_ur(:), off_gs(:)
+  integer(C_INT), allocatable, save :: gix(:), giz(:)
+  real(C_DOUBLE), allocatable, save :: LA(:, :, :), LABC(:, :, :)
+  complex(C_DOUBLE_COMPLEX), allocatable, save :: LX(:, :), LXBC(:, :)
+  real(C_DOUBLE), allocatable, save :: b_dr(:), b_ds(:), b_ur(:), b_us(:), b_gs(:), b_gr(:)
+
 contains
 
-  ! linsolve(lambda) of primcylsync.cpl: lambda = (implicit RK coefficient)*deltat.
-  subroutine pipe_linsolve_run(lambda)
-    real(C_DOUBLE), intent(in) :: lambda
-    real(C_DOUBLE), allocatable :: A(:, :, :), xr(:, :), xi(:, :), abc_out(:, :, :), xbc_out(:, :)
-    real(C_DOUBLE), allocatable :: buf(:)
-    integer(C_INT), allocatable :: lix(:), lm(:)
-    real(C_DOUBLE) :: abc(0:NV - 1, -BW:BW), xbcr(0:NV - 1), xbci(0:NV - 1)
-    integer(C_INT) :: nl, l, ix, iz, m, n0, top, rlo, rhi, iy, k, pos, nmsg, xlo
-    integer :: ierr
-    complex(C_DOUBLE_COMPLEX) :: c
-
+  subroutine make_layout()
+    integer(C_INT) :: ix, iz, l, top, rhi, pos
+    if (have_layout) then
+      if (lay_lo == py_lo .and. lay_hi == py_hi .and. lay_nx0 == nx0 .and. lay_nxN == nxN .and. &
+          lay_nz == nz .and. lay_ny == ny) return
+      call free_layout()
+    end if
+    lay_lo = py_lo; lay_hi = py_hi; lay_nx0 = nx0; lay_nxN = nxN; lay_nz = nz; lay_ny = ny
     top = py_hi + 1
     rhi = NV*top + NV - 1
-    ! the lines reaching this rank
     nl = 0
     do ix = nx0, nxN
       do iz = -nz, nz
         if (iy0(iz) <= py_hi) nl = nl + 1
       end do
     end do
-    allocate (lix(nl), lm(nl))
-    l = 0
+    allocate (lix(nl), lm(nl), ln0(nl), off_dr(nl), off_ds(nl), off_ur(nl), off_gs(nl))
+    l = 0; lmean = 0
     do ix = nx0, nxN
       do iz = -nz, nz
         if (iy0(iz) > py_hi) cycle
-        l = l + 1; lix(l) = ix; lm(l) = iz
+        l = l + 1; lix(l) = ix; lm(l) = iz; ln0(l) = max(iy0(iz), py_lo)
+        if (ix == 0 .and. iz == 0) lmean = l
       end do
     end do
-    allocate (A(NV*py_lo:rhi, -BW:BW, nl), xr(NV*(py_lo - 1):rhi, nl), xi(NV*(py_lo - 1):rhi, nl))
-    allocate (abc_out(0:NV - 1, -BW:BW, nl), xbc_out(0:2*NV - 1, nl))
+    off_dr = -1; off_ds = -1; off_ur = -1; off_gs = -1
+    n_dr = 0; n_ds = 0; n_ur = 0; n_us = 0; n_gs = 0; n_gr = 0
+    if (.not. py_last) then
+      do l = 1, nl
+        off_dr(l) = n_dr
+        n_dr = n_dr + SLOT
+        if (iy0(lm(l)) == py_hi) n_dr = n_dr + SLOT
+      end do
+      n_us = 2*NV*nl
+    end if
+    if (.not. py_first) then
+      do l = 1, nl
+        if (iy0(lm(l)) > py_lo - 1) cycle
+        off_ds(l) = n_ds
+        n_ds = n_ds + SLOT
+        if (iy0(lm(l)) == py_lo - 1) n_ds = n_ds + SLOT
+        off_ur(l) = n_ur
+        n_ur = n_ur + 2*NV
+      end do
+      do l = 1, nl
+        if (iy0(lm(l)) /= py_lo) cycle
+        off_gs(l) = n_gs
+        n_gs = n_gs + 2*NV
+      end do
+    end if
+    ngr = 0
+    if (.not. py_last) then
+      do ix = nx0, nxN
+        do iz = -nz, nz
+          if (iy0(iz) == top) ngr = ngr + 1
+        end do
+      end do
+    end if
+    allocate (gix(max(1, ngr)), giz(max(1, ngr)))
+    pos = 0
+    if (.not. py_last) then
+      do ix = nx0, nxN
+        do iz = -nz, nz
+          if (iy0(iz) /= top) cycle
+          pos = pos + 1; gix(pos) = ix; giz(pos) = iz
+        end do
+      end do
+    end if
+    n_gr = 2*NV*ngr
+    allocate (LA(max(1, nl), NV*py_lo:rhi, -BW:BW), LX(max(1, nl), NV*(py_lo - 1):rhi))
+    allocate (LABC(max(1, nl), 0:NV - 1, -BW:BW), LXBC(max(1, nl), 0:NV - 1))
+    allocate (b_dr(max(1, n_dr)), b_ds(max(1, n_ds)), b_ur(max(1, n_ur)), b_us(max(1, n_us)))
+    allocate (b_gs(max(1, n_gs)), b_gr(max(1, n_gr)))
+    !$omp target enter data map(to: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
+    !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr, ucorrAbc)
+    if (lmean > 0 .and. abs(meanflowx) > 1.0d-10) then
+      ucorr_row0 = NV*ln0(lmean); ucorr_top = top
+      allocate (ucorrA(ucorr_row0:rhi, -BW:BW))
+      !$omp target enter data map(alloc: ucorrA)
+    end if
+    have_layout = .true.
+  end subroutine make_layout
 
-    ! right-hand side and equations of the own rows
-    do l = 1, nl
-      ix = lix(l); m = lm(l)
-      n0 = max(iy0(m), py_lo); rlo = NV*n0
-      xr(:, l) = 0.0d0; xi(:, l) = 0.0d0
-      do iy = n0, min(py_hi, ny - 1)
-        do k = PU, PW
-          xr(NV*iy + k, l) = dreal(prhs(iy, m, ix, k)); xi(NV*iy + k, l) = dimag(prhs(iy, m, ix, k))
-        end do
-      end do
-      if (py_last) then
-        do k = PU, PW
-          xr(NV*ny + k, l) = dreal(V(ny, m, ix, k)); xi(NV*ny + k, l) = dimag(V(ny, m, ix, k))
-        end do
-      end if
-      call assemble(A(rlo:, :, l), rlo, ix, m, lambda)
-      ! the equations of this rank's first node, for the axis closure below
-      if (iy0(m) == py_lo - 1) then
-        abc_out(:, :, l) = A(NV*py_lo:NV*py_lo + NV - 1, :, l)
-        xbc_out(0:NV - 1, l) = xr(NV*py_lo:NV*py_lo + NV - 1, l)
-        xbc_out(NV:2*NV - 1, l) = xi(NV*py_lo:NV*py_lo + NV - 1, l)
-      end if
-    end do
+  subroutine free_layout()
+    if (.not. have_layout) return
+    !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
+    !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr, ucorrAbc)
+    if (allocated(ucorrA)) then
+      !$omp target exit data map(delete: ucorrA)
+      deallocate (ucorrA)
+    end if
+    deallocate (lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
+    deallocate (LA, LX, LABC, LXBC, b_dr, b_ds, b_ur, b_us, b_gs, b_gr)
+    have_layout = .false.
+  end subroutine free_layout
+
+  subroutine pipe_linsolve_free()
+    call free_layout()
+  end subroutine pipe_linsolve_free
+
+  ! linsolve(lambda) of primcylsync.cpl: lambda = (implicit RK coefficient)*deltat.
+  subroutine pipe_linsolve_run(lambda)
+    real(C_DOUBLE), intent(in) :: lambda
+    integer :: ierr
+
+    call make_layout()
+    call assemble_lines(lambda)
 
     ! wall -> axis
     if (.not. py_last) then
-      nmsg = 0
-      do l = 1, nl
-        nmsg = nmsg + NV*(2*BW + 1) + 2*NV
-        if (iy0(lm(l)) == py_hi) nmsg = nmsg + NV*(2*BW + 1) + 2*NV
-      end do
-      allocate (buf(nmsg))
-      call MPI_Recv(buf, nmsg, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      call MPI_Recv(b_dr, n_dr, MPI_DOUBLE_PRECISION, ipy + 1, TAG_DOWN, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      !$omp target update to(b_dr)
     end if
-    pos = 0
-    do l = 1, nl
-      ix = lix(l); m = lm(l)
-      n0 = max(iy0(m), py_lo); rlo = NV*n0
-      if (.not. py_last) then
-        A(NV*top:rhi, :, l) = reshape(buf(pos + 1:pos + NV*(2*BW + 1)), [NV, 2*BW + 1]); pos = pos + NV*(2*BW + 1)
-        xr(NV*top:rhi, l) = buf(pos + 1:pos + NV); pos = pos + NV
-        xi(NV*top:rhi, l) = buf(pos + 1:pos + NV); pos = pos + NV
-      end if
-      if (iy0(m) >= py_lo) then
-        if (iy0(m) < py_hi) then
-          abc = A(NV*(iy0(m) + 1):NV*(iy0(m) + 1) + NV - 1, :, l)
-          xbcr = xr(NV*(iy0(m) + 1):NV*(iy0(m) + 1) + NV - 1, l)
-          xbci = xi(NV*(iy0(m) + 1):NV*(iy0(m) + 1) + NV - 1, l)
-        else
-          abc = reshape(buf(pos + 1:pos + NV*(2*BW + 1)), [NV, 2*BW + 1]); pos = pos + NV*(2*BW + 1)
-          xbcr = buf(pos + 1:pos + NV); pos = pos + NV
-          xbci = buf(pos + 1:pos + NV); pos = pos + NV
-        end if
-        call apply_bc_axis(A(rlo:, :, l), xr(rlo - NV:, l), xi(rlo - NV:, l), rlo, ix, m, abc, xbcr, xbci)
-      end if
-      if (py_last) call apply_bc_wall(A(rlo:, :, l), xr(rlo - NV:, l), xi(rlo - NV:, l), rlo, ix, m)
-      call lu_step(A(rlo:, :, l), rlo, rhi)
-      call ldiv_step1(A(rlo:, :, l), xr(rlo - NV:, l), rlo, rhi)
-      call ldiv_step1(A(rlo:, :, l), xi(rlo - NV:, l), rlo, rhi)
-      if (ix == 0 .and. m == 0 .and. abs(meanflowx) > 1.0d-10) then
-        if (allocated(ucorrA)) deallocate (ucorrA)
-        allocate (ucorrA(rlo:rhi, -BW:BW))
-        ucorrA = A(rlo:rhi, :, l)
-        ucorr_row0 = rlo; ucorr_top = top
-      end if
-    end do
-    if (allocated(buf)) deallocate (buf)
+    call factorise_lines()
+    if (allocated(ucorrA)) call keep_mean_line()
     if (.not. py_first) then
-      nmsg = 0
-      do l = 1, nl
-        if (iy0(lm(l)) > py_lo - 1) cycle
-        nmsg = nmsg + NV*(2*BW + 1) + 2*NV
-        if (iy0(lm(l)) == py_lo - 1) nmsg = nmsg + NV*(2*BW + 1) + 2*NV
-      end do
-      allocate (buf(nmsg))
-      pos = 0
-      do l = 1, nl
-        if (iy0(lm(l)) > py_lo - 1) cycle
-        buf(pos + 1:pos + NV*(2*BW + 1)) = reshape(A(NV*py_lo:NV*py_lo + NV - 1, :, l), [NV*(2*BW + 1)])
-        pos = pos + NV*(2*BW + 1)
-        buf(pos + 1:pos + NV) = xr(NV*py_lo:NV*py_lo + NV - 1, l); pos = pos + NV
-        buf(pos + 1:pos + NV) = xi(NV*py_lo:NV*py_lo + NV - 1, l); pos = pos + NV
-        if (iy0(lm(l)) == py_lo - 1) then
-          buf(pos + 1:pos + NV*(2*BW + 1)) = reshape(abc_out(:, :, l), [NV*(2*BW + 1)]); pos = pos + NV*(2*BW + 1)
-          buf(pos + 1:pos + 2*NV) = xbc_out(:, l); pos = pos + 2*NV
-        end if
-      end do
-      call MPI_Send(buf, nmsg, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, ierr)
-      deallocate (buf)
+      call pack_down()
+      !$omp target update from(b_ds)
+      call MPI_Send(b_ds, n_ds, MPI_DOUBLE_PRECISION, ipy - 1, TAG_DOWN, MPI_COMM_Y, ierr)
     end if
 
     ! axis -> wall
     if (.not. py_first) then
-      nmsg = 0
-      do l = 1, nl
-        if (iy0(lm(l)) <= py_lo - 1) nmsg = nmsg + 2*NV
-      end do
-      allocate (buf(nmsg))
-      call MPI_Recv(buf, nmsg, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      call MPI_Recv(b_ur, n_ur, MPI_DOUBLE_PRECISION, ipy - 1, TAG_UP, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      !$omp target update to(b_ur)
     end if
-    pos = 0
-    do l = 1, nl
-      m = lm(l)
-      n0 = max(iy0(m), py_lo); rlo = NV*n0
-      xlo = rlo
-      if (iy0(m) <= py_lo - 1) then
-        xr(rlo - NV:rlo - 1, l) = buf(pos + 1:pos + NV); pos = pos + NV
-        xi(rlo - NV:rlo - 1, l) = buf(pos + 1:pos + NV); pos = pos + NV
-        xlo = rlo - NV
-      end if
-      call ldiv_step2(xr(rlo - NV:, l), A(rlo:, :, l), rlo, rhi, xlo)
-      call ldiv_step2(xi(rlo - NV:, l), A(rlo:, :, l), rlo, rhi, xlo)
-    end do
-    if (allocated(buf)) deallocate (buf)
+    call backsubstitute_lines()
     if (.not. py_last) then
-      allocate (buf(2*NV*nl))
-      do l = 1, nl
-        buf(2*NV*(l - 1) + 1:2*NV*(l - 1) + NV) = xr(NV*py_hi:NV*py_hi + NV - 1, l)
-        buf(2*NV*(l - 1) + NV + 1:2*NV*l) = xi(NV*py_hi:NV*py_hi + NV - 1, l)
-      end do
-      call MPI_Send(buf, 2*NV*nl, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, ierr)
-      deallocate (buf)
+      call pack_up()
+      !$omp target update from(b_us)
+      call MPI_Send(b_us, n_us, MPI_DOUBLE_PRECISION, ipy + 1, TAG_UP, MPI_COMM_Y, ierr)
     end if
 
     ! Lines that start on this rank's first row (iy0 = py_lo) do not reach the
     ! rank below, which still needs their axis row as its upper ghost row: the
     ! products of that plane couple all modes.
     if (.not. py_first) then
-      nmsg = 0
-      do l = 1, nl
-        if (iy0(lm(l)) == py_lo) nmsg = nmsg + 2*NV
-      end do
-      allocate (buf(nmsg))
-      pos = 0
-      do l = 1, nl
-        if (iy0(lm(l)) /= py_lo) cycle
-        buf(pos + 1:pos + NV) = xr(NV*py_lo:NV*py_lo + NV - 1, l); pos = pos + NV
-        buf(pos + 1:pos + NV) = xi(NV*py_lo:NV*py_lo + NV - 1, l); pos = pos + NV
-      end do
-      call MPI_Send(buf, nmsg, MPI_DOUBLE_PRECISION, ipy - 1, TAG_GHOST, MPI_COMM_Y, ierr)
-      deallocate (buf)
+      call pack_ghost()
+      !$omp target update from(b_gs)
+      call MPI_Send(b_gs, n_gs, MPI_DOUBLE_PRECISION, ipy - 1, TAG_GHOST, MPI_COMM_Y, ierr)
     end if
     if (.not. py_last) then
-      nmsg = 0
-      do ix = nx0, nxN
-        do iz = -nz, nz
-          if (iy0(iz) == top) nmsg = nmsg + 2*NV
-        end do
-      end do
-      allocate (buf(nmsg))
-      call MPI_Recv(buf, nmsg, MPI_DOUBLE_PRECISION, ipy + 1, TAG_GHOST, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
-      pos = 0
-      do ix = nx0, nxN
-        do iz = -nz, nz
-          if (iy0(iz) /= top) cycle
-          V(top, iz, ix, 1) = dcmplx(buf(pos + 1 + PU), buf(pos + 1 + NV + PU))
-          c = dcmplx(buf(pos + 1 + PV), buf(pos + 1 + NV + PV))
-          V(top, iz, ix, 2) = dcmplx(dimag(c), -dreal(c))
-          V(top, iz, ix, 3) = dcmplx(buf(pos + 1 + PW), buf(pos + 1 + NV + PW))
-          pos = pos + 2*NV
-        end do
-      end do
-      deallocate (buf)
+      call MPI_Recv(b_gr, n_gr, MPI_DOUBLE_PRECISION, ipy + 1, TAG_GHOST, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      !$omp target update to(b_gr)
+      call unpack_ghost()
     end if
 
-    ! V on py_lo-1 (where the line reaches below)..top
-    do l = 1, nl
-      ix = lix(l); m = lm(l)
-      n0 = max(iy0(m), py_lo)
-      if (iy0(m) <= py_lo - 1) n0 = py_lo - 1
-      do iy = n0, top
-        V(iy, m, ix, 1) = dcmplx(xr(NV*iy + PU, l), xi(NV*iy + PU, l))
-        c = dcmplx(xr(NV*iy + PV, l), xi(NV*iy + PV, l))
-        V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
-        V(iy, m, ix, 3) = dcmplx(xr(NV*iy + PW, l), xi(NV*iy + PW, l))
-      end do
-    end do
+    call store_lines()
   end subroutine pipe_linsolve_run
 
-  subroutine pipe_linsolve_free()
-    if (allocated(ucorrA)) deallocate (ucorrA)
-  end subroutine pipe_linsolve_free
-
-  ! The equations of the rows iy0+1..ny-1: continuity (cont) and the momentum
+  ! Per line: the right-hand side of the own rows (and the wall values), the
+  ! equations of the rows iy0+1..ny-1 -- continuity (cont) and the momentum
   ! equations d0 r u - lambda Dt(u) etc. of primcylsync.cpl, coefficient by
-  ! coefficient (what CPL's symbolic D(expression, unknown) produces).
-  subroutine assemble(A, rlo, ix, m, lambda)
-    integer(C_INT), intent(in) :: rlo, ix, m
-    real(C_DOUBLE), intent(inout) :: A(rlo:, -BW:)
+  ! coefficient (what CPL's symbolic D(expression, unknown) produces) -- and,
+  ! for the axis closure of the rank below, a copy of the first own node.
+  subroutine assemble_lines(lambda)
     real(C_DOUBLE), intent(in) :: lambda
-    real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm
-    integer(C_INT) :: iy, j, row, o
-    alpha = ix*alfa0
-    rm = real(m, C_DOUBLE)
-    A = 0.0d0
-    do iy = max(iy0(m) + 1, py_lo), min(ny - 1, py_hi)
-      do j = -1, 1
-        d0 = pder(iy, 0, j); d1 = pder(iy, 1, j); drd = pder(iy, 2, j)
-        r = y(iy + j); ri = rinv(iy + j)
-        lapl = drd - d0*(alpha**2*r + rm**2*ri)
-        o = NV*j
-        ! continuity: d0 (alpha r u + m w) - d1 r (i v)
-        row = NV*iy + PP
-        A(row, o + PU - PP) = d0*alpha*r
-        A(row, o + PV - PP) = -(d1*r)
-        A(row, o + PW - PP) = d0*rm
-        ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
-        row = NV*iy + PU
-        A(row, o + PP - PU) = lambda*(alpha*d0*r)
-        A(row, o + PU - PU) = d0*r - lambda*(ni*lapl)
-        ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
-        row = NV*iy + PV
-        A(row, o + PP - PV) = lambda*(d1*r - d0)
-        A(row, o + PV - PV) = d0*r - lambda*(ni*(lapl - d0*ri))
-        A(row, o + PW - PV) = -(lambda*(ni*(2*rm*d0*ri)))
-        ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
-        row = NV*iy + PW
-        A(row, o + PP - PW) = lambda*(rm*d0)
-        A(row, o + PV - PW) = -(lambda*(ni*(2*rm*d0*ri)))
-        A(row, o + PW - PW) = d0*r - lambda*(ni*(lapl - d0*ri))
-      end do
-    end do
-  end subroutine assemble
-
-  ! applybc0: the axis closure on row iy0, with f(iy0 + 2) eliminated through
-  ! the equations Abc (right-hand side xbc) of row iy0 + 1.
-  subroutine apply_bc_axis(A, xr, xi, rlo, ix, m, Abc, xbcr, xbci)
-    integer(C_INT), intent(in) :: rlo, ix, m
-    real(C_DOUBLE), intent(inout) :: A(rlo:, -BW:), xr(rlo - NV:), xi(rlo - NV:)
-    real(C_DOUBLE), intent(in) :: Abc(0:NV - 1, -BW:BW), xbcr(0:NV - 1), xbci(0:NV - 1)
-    real(C_DOUBLE) :: Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, -2:2*NV - 1)
-    integer(C_INT) :: n0, k, c
-    n0 = iy0(m)
-    if (ix == 0 .and. m == 0) ucorrAbc = Abc
-    do k = 0, NV - 1
-      do c = 0, NV - 1
-        Mm(k, c) = Abc(k, c - k + NV)               ! unknowns of row iy0 + 2
-      end do
-      do c = 0, 2*NV - 1
-        t(k, c) = Abc(k, c - k - NV)                ! unknowns of rows iy0, iy0 + 1
-      end do
-    end do
-    t(:, -1) = xbcr
-    t(:, -2) = xbci
-    call LUdecomp(Mm)
-    do c = -2, 2*NV - 1
-      t(:, c) = Mm.bs.t(:, c)
-    end do
-    do k = 0, NV - 1
-      A(k + NV*n0, 0) = dc(abs(m), k, 0)
-      A(k + NV*n0, NV) = dc(abs(m), k, 1)
-      do c = 0, 2*NV - 1
-        A(k + NV*n0, c - k) = A(k + NV*n0, c - k) - dc(abs(m), k, 2)*t(k, c)
-      end do
-      xr(k + NV*n0) = -dc(abs(m), k, 2)*t(k, -1)
-      xi(k + NV*n0) = -dc(abs(m), k, 2)*t(k, -2)
-    end do
-  end subroutine apply_bc_axis
-
-  ! applybcn: continuity at the wall in place of the v equation of row ny - 1.
-  subroutine apply_bc_wall(A, xr, xi, rlo, ix, m)
-    integer(C_INT), intent(in) :: rlo, ix, m
-    real(C_DOUBLE), intent(inout) :: A(rlo:, -BW:), xr(rlo - NV:), xi(rlo - NV:)
-    real(C_DOUBLE) :: piv
-    integer(C_INT) :: rv, rk, k, c
-    complex(C_DOUBLE_COMPLEX) :: b
-    if (ix == 0 .and. m == 0) return
-    rv = PV + NV*(ny - 1)
-    do k = PU, PW, PW - PU
-      rk = k + NV*(ny - 1)
-      piv = A(rk, PP - k + NV)/A(rv, PP - PV + NV)
-      do c = -NV, 2*NV - 1
-        A(rk, c - k) = A(rk, c - k) - piv*A(rv, c - PV)
-      end do
-      xr(rk) = xr(rk) - piv*xr(rv)
-      xi(rk) = xi(rk) - piv*xi(rv)
-    end do
-    A(rv, :) = 0.0d0
-    A(rv, -NV) = d1n(-1); A(rv, 0) = d1n(0); A(rv, NV) = d1n(1)
-    b = -dcmplx(0.0d0, ix*alfa0)*V(ny, m, ix, 1) - dcmplx(0.0d0, real(m, C_DOUBLE))*V(ny, m, ix, 3)/y(ny) &
-        - (d1n(1) + 1/y(ny))*V(ny, m, ix, 2)
-    xr(rv) = dreal(b); xi(rv) = dimag(b)
-  end subroutine apply_bc_wall
-
-  ! LUdecompStep: rows from the last row below the top node down to rlo; the
-  ! top node (the wall, or the factorised first node of the rank above) is given.
-  subroutine lu_step(A, rlo, rhi)
-    integer(C_INT), intent(in) :: rlo, rhi
-    real(C_DOUBLE), intent(inout) :: A(rlo:, -BW:)
-    real(C_DOUBLE) :: piv
-    integer(C_INT) :: i, k, j
-    do i = rhi - NV, rlo, -1
-      do k = min(BW, rhi - i), 1, -1
-        piv = A(i, k)
-        do j = -1, -BW, -1
-          A(i, j + k) = A(i, j + k) - piv*A(i + k, j)
+    real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni
+    integer(C_INT) :: l, ix, m, n0, iy, j, k, row, o, rr, l_nl, l_lo, l_hi, l_ny, l_rhi
+    logical :: l_last
+    l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_rhi = NV*(py_hi + 1) + NV - 1; l_last = py_last
+    l_lam = lambda; l_alfa0 = alfa0; l_ni = ni
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, iy0, prhs, V, pder, y, rinv, &
+    !$omp        l_nl, l_lo, l_hi, l_ny, l_rhi, l_last, l_lam, l_alfa0, l_ni) &
+    !$omp private(l, ix, m, n0, iy, j, k, row, o, rr, alpha, d0, d1, drd, r, ri, lapl, rm)
+    do l = 1, l_nl
+      ix = lix(l); m = lm(l); n0 = ln0(l)
+      do rr = NV*n0, l_rhi
+        do j = -BW, BW
+          LA(l, rr, j) = 0.0d0
         end do
       end do
-      piv = 1/A(i, 0)
-      A(i, 0) = piv
-      do j = -BW, -1
-        A(i, j) = A(i, j)*piv
+      do rr = NV*(l_lo - 1), l_rhi
+        LX(l, rr) = 0.0d0
+      end do
+      do iy = n0, min(l_hi, l_ny - 1)
+        do k = PU, PW
+          LX(l, NV*iy + k) = prhs(iy, m, ix, k)
+        end do
+      end do
+      if (l_last) then
+        do k = PU, PW
+          LX(l, NV*l_ny + k) = V(l_ny, m, ix, k)
+        end do
+      end if
+      alpha = ix*l_alfa0
+      rm = real(m, C_DOUBLE)
+      do iy = max(iy0(m) + 1, l_lo), min(l_ny - 1, l_hi)
+        do j = -1, 1
+          d0 = pder(iy, 0, j); d1 = pder(iy, 1, j); drd = pder(iy, 2, j)
+          r = y(iy + j); ri = rinv(iy + j)
+          lapl = drd - d0*(alpha**2*r + rm**2*ri)
+          o = NV*j
+          ! continuity: d0 (alpha r u + m w) - d1 r (i v)
+          row = NV*iy + PP
+          LA(l, row, o + PU - PP) = d0*alpha*r
+          LA(l, row, o + PV - PP) = -(d1*r)
+          LA(l, row, o + PW - PP) = d0*rm
+          ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
+          row = NV*iy + PU
+          LA(l, row, o + PP - PU) = l_lam*(alpha*d0*r)
+          LA(l, row, o + PU - PU) = d0*r - l_lam*(l_ni*lapl)
+          ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
+          row = NV*iy + PV
+          LA(l, row, o + PP - PV) = l_lam*(d1*r - d0)
+          LA(l, row, o + PV - PV) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+          LA(l, row, o + PW - PV) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+          ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
+          row = NV*iy + PW
+          LA(l, row, o + PP - PW) = l_lam*(rm*d0)
+          LA(l, row, o + PV - PW) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+          LA(l, row, o + PW - PW) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+        end do
+      end do
+      ! the equations of this rank's first node, for the axis closure below
+      if (iy0(m) == l_lo - 1) then
+        do k = 0, NV - 1
+          do j = -BW, BW
+            LABC(l, k, j) = LA(l, NV*l_lo + k, j)
+          end do
+          LXBC(l, k) = LX(l, NV*l_lo + k)
+        end do
+      end if
+    end do
+  end subroutine assemble_lines
+
+  ! Per line: the top node from the rank above; applybc0, the axis closure on
+  ! row iy0 with f(iy0 + 2) eliminated through the equations (abc, xbc) of row
+  ! iy0 + 1; applybcn, continuity at the wall in place of the v equation of
+  ! row ny - 1; LUdecompStep (rows from the last below the top node down to
+  ! the first own row; the top node is given); LeftLUDivStep1.
+  subroutine factorise_lines()
+    real(C_DOUBLE) :: abc(0:NV - 1, -BW:BW), Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
+    complex(C_DOUBLE_COMPLEX) :: xbc(0:NV - 1), tc(0:NV - 1), sc, b
+    integer(C_INT) :: l, ix, m, n0, rlo, k, j, c, i, o, rv, rk, l_nl, l_lo, l_hi, l_ny, l_top, l_rhi
+    real(C_DOUBLE) :: l_alfa0
+    logical :: l_last
+    l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_rhi = NV*(py_hi + 1) + NV - 1
+    l_last = py_last; l_alfa0 = alfa0
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, ucorrAbc, &
+    !$omp        l_nl, l_lo, l_hi, l_ny, l_top, l_rhi, l_last, l_alfa0) &
+    !$omp private(l, ix, m, n0, rlo, k, j, c, i, o, rv, rk, abc, Mm, t, piv, s, dcm, xbc, tc, sc, b)
+    do l = 1, l_nl
+      ix = lix(l); m = lm(l); n0 = ln0(l); rlo = NV*n0
+      if (.not. l_last) then
+        o = off_dr(l)
+        do k = 0, NV - 1
+          do j = -BW, BW
+            LA(l, NV*l_top + k, j) = b_dr(o + k*(2*BW + 1) + j + BW + 1)
+          end do
+          LX(l, NV*l_top + k) = dcmplx(b_dr(o + NODE + 2*k + 1), b_dr(o + NODE + 2*k + 2))
+        end do
+      end if
+      if (iy0(m) >= l_lo) then
+        if (iy0(m) < l_hi) then
+          do k = 0, NV - 1
+            do j = -BW, BW
+              abc(k, j) = LA(l, NV*(iy0(m) + 1) + k, j)
+            end do
+            xbc(k) = LX(l, NV*(iy0(m) + 1) + k)
+          end do
+        else
+          o = off_dr(l) + SLOT
+          do k = 0, NV - 1
+            do j = -BW, BW
+              abc(k, j) = b_dr(o + k*(2*BW + 1) + j + BW + 1)
+            end do
+            xbc(k) = dcmplx(b_dr(o + NODE + 2*k + 1), b_dr(o + NODE + 2*k + 2))
+          end do
+        end if
+        if (ix == 0 .and. m == 0) then
+          do k = 0, NV - 1
+            do j = -BW, BW
+              ucorrAbc(k, j) = abc(k, j)
+            end do
+          end do
+        end if
+        do k = 0, NV - 1
+          do c = 0, NV - 1
+            Mm(k, c) = abc(k, c - k + NV)              ! unknowns of row iy0 + 2
+          end do
+          do c = 0, 2*NV - 1
+            t(k, c) = abc(k, c - k - NV)               ! unknowns of rows iy0, iy0 + 1
+          end do
+          tc(k) = xbc(k)
+        end do
+        ! LUdecomp of banded_lu
+        do i = NV - 1, 1, -1
+          piv = 1.0d0/Mm(i, i); Mm(i, i) = piv
+          do j = 0, i - 1
+            Mm(i, j) = Mm(i, j)*piv
+          end do
+          do k = 0, i - 1
+            piv = Mm(k, i)
+            do j = 0, i - 1
+              Mm(k, j) = Mm(k, j) - piv*Mm(i, j)
+            end do
+          end do
+        end do
+        Mm(0, 0) = 1.0d0/Mm(0, 0)
+        ! Mm .bs. column, for each column of t and for tc (LLUdiv of banded_lu)
+        do c = 0, 2*NV - 1
+          t(NV - 1, c) = t(NV - 1, c)*Mm(NV - 1, NV - 1)
+          do i = NV - 2, 0, -1
+            s = 0.0d0
+            do j = i + 1, NV - 1
+              s = s + Mm(i, j)*t(j, c)
+            end do
+            t(i, c) = (t(i, c) - s)*Mm(i, i)
+          end do
+          do i = 1, NV - 1
+            s = 0.0d0
+            do j = 0, i - 1
+              s = s + Mm(i, j)*t(j, c)
+            end do
+            t(i, c) = t(i, c) - s
+          end do
+        end do
+        tc(NV - 1) = tc(NV - 1)*Mm(NV - 1, NV - 1)
+        do i = NV - 2, 0, -1
+          sc = 0.0d0
+          do j = i + 1, NV - 1
+            sc = sc + Mm(i, j)*tc(j)
+          end do
+          tc(i) = (tc(i) - sc)*Mm(i, i)
+        end do
+        do i = 1, NV - 1
+          sc = 0.0d0
+          do j = 0, i - 1
+            sc = sc + Mm(i, j)*tc(j)
+          end do
+          tc(i) = tc(i) - sc
+        end do
+        do k = 0, NV - 1
+          dcm = dc(abs(m), k, 2)
+          LA(l, k + NV*n0, 0) = dc(abs(m), k, 0)
+          LA(l, k + NV*n0, NV) = dc(abs(m), k, 1)
+          do c = 0, 2*NV - 1
+            LA(l, k + NV*n0, c - k) = LA(l, k + NV*n0, c - k) - dcm*t(k, c)
+          end do
+          LX(l, k + NV*n0) = -dcm*tc(k)
+        end do
+      end if
+      if (l_last .and. .not. (ix == 0 .and. m == 0)) then
+        rv = PV + NV*(l_ny - 1)
+        do k = PU, PW, PW - PU
+          rk = k + NV*(l_ny - 1)
+          piv = LA(l, rk, PP - k + NV)/LA(l, rv, PP - PV + NV)
+          do c = -NV, 2*NV - 1
+            LA(l, rk, c - k) = LA(l, rk, c - k) - piv*LA(l, rv, c - PV)
+          end do
+          LX(l, rk) = LX(l, rk) - piv*LX(l, rv)
+        end do
+        do j = -BW, BW
+          LA(l, rv, j) = 0.0d0
+        end do
+        LA(l, rv, -NV) = d1n(-1); LA(l, rv, 0) = d1n(0); LA(l, rv, NV) = d1n(1)
+        b = -dcmplx(0.0d0, ix*l_alfa0)*V(l_ny, m, ix, 1) - dcmplx(0.0d0, real(m, C_DOUBLE))*V(l_ny, m, ix, 3)/y(l_ny) &
+            - (d1n(1) + 1/y(l_ny))*V(l_ny, m, ix, 2)
+        LX(l, rv) = b
+      end if
+      ! LUdecompStep
+      do i = l_rhi - NV, rlo, -1
+        do k = min(BW, l_rhi - i), 1, -1
+          piv = LA(l, i, k)
+          do j = -1, -BW, -1
+            LA(l, i, j + k) = LA(l, i, j + k) - piv*LA(l, i + k, j)
+          end do
+        end do
+        piv = 1/LA(l, i, 0)
+        LA(l, i, 0) = piv
+        do j = -BW, -1
+          LA(l, i, j) = LA(l, i, j)*piv
+        end do
+      end do
+      ! LeftLUDivStep1
+      do i = l_rhi - NV, rlo, -1
+        sc = LX(l, i)
+        do j = min(BW, l_rhi - i), 1, -1
+          sc = sc - LA(l, i, j)*LX(l, i + j)
+        end do
+        LX(l, i) = sc*LA(l, i, 0)
       end do
     end do
-  end subroutine lu_step
+  end subroutine factorise_lines
+
+  ! The factorised band of the mean mode, for the flow-rate correction.
+  subroutine keep_mean_line()
+    integer(C_INT) :: r, j, l0, r0, r1
+    l0 = lmean; r0 = ucorr_row0; r1 = NV*ucorr_top + NV - 1
+    !$omp target teams distribute parallel do collapse(2) default(none) shared(LA, ucorrA, l0, r0, r1) private(r, j)
+    do r = r0, r1
+      do j = -BW, BW
+        ucorrA(r, j) = LA(l0, r, j)
+      end do
+    end do
+    !$omp target update from(ucorrA)
+    if (iy0(0) >= py_lo) then
+      !$omp target update from(ucorrAbc)
+    end if
+  end subroutine keep_mean_line
+
+  ! The factorised first node and its reduced right-hand side, and for lines
+  ! whose axis row is the last row of the rank below, the unfactorised first
+  ! node (LABC, LXBC).
+  subroutine pack_down()
+    integer(C_INT) :: l, k, j, o, l_nl, l_lo
+    l_nl = nl; l_lo = py_lo
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_nl, l_lo) private(l, k, j, o)
+    do l = 1, l_nl
+      o = off_ds(l)
+      if (o < 0) cycle
+      do k = 0, NV - 1
+        do j = -BW, BW
+          b_ds(o + k*(2*BW + 1) + j + BW + 1) = LA(l, NV*l_lo + k, j)
+        end do
+        b_ds(o + NODE + 2*k + 1) = dreal(LX(l, NV*l_lo + k))
+        b_ds(o + NODE + 2*k + 2) = dimag(LX(l, NV*l_lo + k))
+      end do
+      if (iy0(lm(l)) == l_lo - 1) then
+        o = o + SLOT
+        do k = 0, NV - 1
+          do j = -BW, BW
+            b_ds(o + k*(2*BW + 1) + j + BW + 1) = LABC(l, k, j)
+          end do
+          b_ds(o + NODE + 2*k + 1) = dreal(LXBC(l, k))
+          b_ds(o + NODE + 2*k + 2) = dimag(LXBC(l, k))
+        end do
+      end if
+    end do
+  end subroutine pack_down
+
+  ! LeftLUDivStep2 per line, from the last node of the rank below (when the
+  ! line reaches it) up to the top node.
+  subroutine backsubstitute_lines()
+    integer(C_INT) :: l, k, j, i, o, rlo, xlo, l_nl, l_rhi
+    complex(C_DOUBLE_COMPLEX) :: sc
+    l_nl = nl; l_rhi = NV*(py_hi + 1) + NV - 1
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_nl, l_rhi) private(l, k, j, i, o, rlo, xlo, sc)
+    do l = 1, l_nl
+      rlo = NV*ln0(l)
+      xlo = rlo
+      o = off_ur(l)
+      if (o >= 0) then
+        do k = 0, NV - 1
+          LX(l, rlo - NV + k) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
+        end do
+        xlo = rlo - NV
+      end if
+      do i = rlo, l_rhi
+        sc = 0.0d0
+        do j = max(-BW, xlo - i), -1
+          sc = sc + LA(l, i, j)*LX(l, i + j)
+        end do
+        LX(l, i) = LX(l, i) - sc
+      end do
+    end do
+  end subroutine backsubstitute_lines
+
+  ! The solution on the last own node, every line.
+  subroutine pack_up()
+    integer(C_INT) :: l, k, l_nl, l_hi
+    l_nl = nl; l_hi = py_hi
+    !$omp target teams distribute parallel do default(none) shared(LX, b_us, l_nl, l_hi) private(l, k)
+    do l = 1, l_nl
+      do k = 0, NV - 1
+        b_us(2*NV*(l - 1) + 2*k + 1) = dreal(LX(l, NV*l_hi + k))
+        b_us(2*NV*(l - 1) + 2*k + 2) = dimag(LX(l, NV*l_hi + k))
+      end do
+    end do
+  end subroutine pack_up
+
+  subroutine pack_ghost()
+    integer(C_INT) :: l, k, o, l_nl, l_lo
+    l_nl = nl; l_lo = py_lo
+    !$omp target teams distribute parallel do default(none) shared(LX, off_gs, b_gs, l_nl, l_lo) private(l, k, o)
+    do l = 1, l_nl
+      o = off_gs(l)
+      if (o < 0) cycle
+      do k = 0, NV - 1
+        b_gs(o + 2*k + 1) = dreal(LX(l, NV*l_lo + k))
+        b_gs(o + 2*k + 2) = dimag(LX(l, NV*l_lo + k))
+      end do
+    end do
+  end subroutine pack_ghost
+
+  ! The axis rows of the lines that start on the first row of the rank above.
+  subroutine unpack_ghost()
+    integer(C_INT) :: g, ix, iz, o, l_ngr, l_top
+    complex(C_DOUBLE_COMPLEX) :: c
+    l_ngr = ngr; l_top = py_hi + 1
+    !$omp target teams distribute parallel do default(none) shared(V, gix, giz, b_gr, l_ngr, l_top) &
+    !$omp private(g, ix, iz, o, c)
+    do g = 1, l_ngr
+      ix = gix(g); iz = giz(g); o = 2*NV*(g - 1)
+      V(l_top, iz, ix, 1) = dcmplx(b_gr(o + 2*PU + 1), b_gr(o + 2*PU + 2))
+      c = dcmplx(b_gr(o + 2*PV + 1), b_gr(o + 2*PV + 2))
+      V(l_top, iz, ix, 2) = dcmplx(dimag(c), -dreal(c))
+      V(l_top, iz, ix, 3) = dcmplx(b_gr(o + 2*PW + 1), b_gr(o + 2*PW + 2))
+    end do
+  end subroutine unpack_ghost
+
+  ! V on py_lo-1 (where the line reaches below)..top.
+  subroutine store_lines()
+    integer(C_INT) :: l, ix, m, n0, iy, l_nl, l_lo, l_top
+    complex(C_DOUBLE_COMPLEX) :: c
+    l_nl = nl; l_lo = py_lo; l_top = py_hi + 1
+    !$omp target teams distribute parallel do default(none) shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
+    !$omp private(l, ix, m, n0, iy, c)
+    do l = 1, l_nl
+      ix = lix(l); m = lm(l)
+      n0 = ln0(l)
+      if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
+      do iy = n0, l_top
+        V(iy, m, ix, 1) = LX(l, NV*iy + PU)
+        c = LX(l, NV*iy + PV)
+        V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
+        V(iy, m, ix, 3) = LX(l, NV*iy + PW)
+      end do
+    end do
+  end subroutine store_lines
 
   ! LeftLUDivStep1: x(rlo..rhi-NV) from the wall down (x(rhi-NV+1..rhi) known).
   subroutine ldiv_step1(A, x, rlo, rhi)

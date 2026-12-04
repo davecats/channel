@@ -52,7 +52,7 @@ module pipe_rhs
   private
 
   public :: pipe_rhs_init, pipe_buildrhs, pipe_rhs_free, pipe_rk_implicit, pipe_start_cfl
-  public :: pipe_pold_to_device, pipe_pold_from_device
+  public :: pipe_pold_to_device, pipe_pold_from_device, pipe_V_to_device, pipe_V_from_device, pipe_prhs_from_device
 
   real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
 
@@ -266,6 +266,20 @@ contains
     !$omp target update from(pold)
   end subroutine pipe_pold_from_device
 
+  ! V and prhs live on the device between buildrhs and the solve; host code
+  ! that sets or reads them uses these.
+  subroutine pipe_V_to_device()
+    !$omp target update to(V)
+  end subroutine pipe_V_to_device
+
+  subroutine pipe_V_from_device()
+    !$omp target update from(V)
+  end subroutine pipe_V_from_device
+
+  subroutine pipe_prhs_from_device()
+    !$omp target update from(prhs)
+  end subroutine pipe_prhs_from_device
+
   subroutine acquire_workspace(owner)
     character(len=*), intent(in) :: owner
 #if defined(HAVE_HIP)
@@ -286,14 +300,12 @@ contains
     real(C_DOUBLE) :: ode(3)
     rk_substep = k
     ode = [RK_A(k), RK_B(k), RK_C(k)]
-    !$omp target update to(V)
     call acquire_workspace('pipe_rk')
     call transform_to_physical(pipe_assemble)
     ! dns-pipe samples the CFL number in the first substep of a step
     if (k == 1) call pipe_compute_cfl()
     call transform_back_and_build_rhs(ode, pipe_stash_product, pipe_zforward)
     call release_workspace('pipe_rk')
-    !$omp target update from(prhs)
   end subroutine pipe_buildrhs
 
   ! The CFL number of the start field (dns-pipe's initial convolutions).

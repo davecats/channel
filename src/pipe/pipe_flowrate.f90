@@ -118,6 +118,8 @@ contains
         uc(iy) = x(NV*iy + PU)
       end do
     end if
+    ! the mean mode's u from the device (where the solve left V), and back below
+    !$omp target update from(V(flo:top, 0, 0, 1))
     u = dreal(V(flo:top, 0, 0, 1))
     fr_u = yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
     fr_uc = yz_all(uc, flo)
@@ -127,6 +129,7 @@ contains
         V(iy, 0, 0, 1) = dcmplx(dreal(V(iy, 0, 0, 1)) + uc(iy)*coeff, dimag(V(iy, 0, 0, 1)))
       end do
     end if
+    !$omp target update to(V(flo:top, 0, 0, 1))
     u = dreal(V(flo:top, 0, 0, 1))
     flowx = yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
   end subroutine pipe_correct_flowrate
