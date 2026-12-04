@@ -311,7 +311,8 @@ contains
                        req(nreq), ierr)
       end if
     end do
-    call MPI_Waitall(nreq, req(1:nreq), MPI_STATUSES_IGNORE, ierr)
+    ! (one y rank: no MPI call at all, the solve tests run without MPI_Init)
+    if (nreq > 0) call MPI_Waitall(nreq, req(1:nreq), MPI_STATUSES_IGNORE, ierr)
 
     ! Lines that start on this rank's first row (iy0 = py_lo) do not reach the
     ! rank below, which still needs their axis row as its upper ghost row: the
