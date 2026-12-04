@@ -84,6 +84,7 @@ contains
     if (.not. env_text('CHANNEL_PIPE_YSPLIT', ysplit)) ysplit = 'uniform'
     allocate (yfirst(0:npy_env))
     call pipe_ysplit_rows(trim(ysplit), npy_env, yfirst)
+    if (iproc == 0 .and. npy_env > 1) print '(a,a,a,*(1x,i0))', ' y split ', trim(ysplit), ': first rows', yfirst
     call init_MPI(nx + 1, nz, ny, nzd, nPhi, overlapping, npy_env, y_first_rows=yfirst)
     call pipe_set_ownership()
     allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3))

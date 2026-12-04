@@ -336,6 +336,10 @@ contains
   !   'uniform'  equal numbers of rows,
   !   'fft'      equal azimuthal-plus-axial FFT work, dns-pipe's procfun
   !              nxd nzd(iy) (log nxd + log nzd(iy)), as dns-pipe splits its slabs,
+  !   'cost[:f]' equal modelled step cost: a fraction f (default 0.58, the
+  !              right-hand side's share of a 1-GPU step) spread evenly over the
+  !              rows, 1 - f in proportion to the solve's lines per row
+  !              (azimuthal modes with iy0(m) <= iy),
   !   a list     the first rows of ranks 1..npy-1, e.g. "9,15,19".
   ! Every rank keeps at least two rows.
   subroutine pipe_ysplit_rows(how, np, first)
@@ -343,7 +347,7 @@ contains
     integer(C_INT), intent(in) :: np
     integer(C_INT), intent(out) :: first(0:np)
     real(C_DOUBLE), allocatable :: w(:)
-    real(C_DOUBLE) :: total, acc
+    real(C_DOUBLE) :: total, acc, f
     integer(C_INT) :: k, iy, io
     first(0) = 1; first(np) = ny
     select case (trim(how))
@@ -356,6 +360,44 @@ contains
       do iy = 0, ny - 1
         w(iy) = real(nxd, C_DOUBLE)*real(nzdy(iy), C_DOUBLE)*(log(real(nxd, C_DOUBLE)) + log(real(nzdy(iy), C_DOUBLE)))
       end do
+      call split_by_weight(w)
+    case default
+      if (how(1:min(4, len(how))) == 'cost') then
+        f = 0.58d0
+        if (len(how) > 5) then
+          read (how(6:), *, iostat=io) f
+          if (io /= 0 .or. how(5:5) /= ':') f = -1
+        end if
+        if (f < 0 .or. f > 1) then
+          print *, 'ERROR: CHANNEL_PIPE_YSPLIT = "', trim(how), '": cost:f needs 0 <= f <= 1'
+          error stop 1
+        end if
+        allocate (w(0:ny - 1))
+        do iy = 0, ny - 1
+          w(iy) = real(count(iy0(-nz:nz) <= iy), C_DOUBLE)
+        end do
+        w = f/real(ny, C_DOUBLE) + (1 - f)*w/sum(w)
+        call split_by_weight(w)
+        go to 100
+      end if
+      read (how, *, iostat=io) first(1:np - 1)
+      if (io /= 0) then
+        print *, 'ERROR: CHANNEL_PIPE_YSPLIT = "', trim(how), '": uniform, fft, cost[:f] or ', np - 1, ' first rows'
+        error stop 1
+      end if
+    end select
+100 continue
+    do k = 1, np
+      first(k) = max(first(k), first(k - 1) + 2)
+    end do
+    if (first(np) > ny) then
+      print *, 'ERROR: y split ', first, ' leaves a rank fewer than two rows'
+      error stop 1
+    end if
+  contains
+    ! first(1:np-1) where the running sum of w over rows 0..iy reaches k/np of the total
+    subroutine split_by_weight(w)
+      real(C_DOUBLE), intent(in) :: w(0:)
       total = sum(w)
       acc = 0.0d0
       k = 1
@@ -367,20 +409,7 @@ contains
           k = k + 1
         end do
       end do
-    case default
-      read (how, *, iostat=io) first(1:np - 1)
-      if (io /= 0) then
-        print *, 'ERROR: CHANNEL_PIPE_YSPLIT = "', trim(how), '": uniform, fft or ', np - 1, ' first rows'
-        error stop 1
-      end if
-    end select
-    do k = 1, np
-      first(k) = max(first(k), first(k - 1) + 2)
-    end do
-    if (first(np) > ny) then
-      print *, 'ERROR: y split ', first, ' leaves a rank fewer than two rows'
-      error stop 1
-    end if
+    end subroutine split_by_weight
   end subroutine pipe_ysplit_rows
 
   subroutine pipe_set_rinv()
