@@ -134,35 +134,54 @@ contains
     call MPI_Finalize(ierr)
   end subroutine pipe_finalize
 
-  ! Reads V on the host: it copies the device's V first.
+  ! The energy per radius and the mean profile come from the device; V is
+  ! copied to the host only when a field is written.
   subroutine outstats()
-    real(C_DOUBLE), allocatable :: slice_en(:), umean(:)
+    real(C_DOUBLE), allocatable :: slice_en(:), umean(:), part(:, :)
     real(C_DOUBLE) :: en, cflm, s, shear
-    integer(C_INT) :: iy, ix, iz
+    integer(C_INT) :: iy, ix, iz, lo, hi, l_nx0, l_nxN, l_nz, umax
     integer :: ierr
     character(len=64) :: name
     complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
 
-    call pipe_V_from_device()
     allocate (slice_en(0:ny), umean(0:ny))
     slice_en = 0.0d0; umean = 0.0d0
-    do iy = py_lo, min(py_hi, ny - 1)
-      s = 0.0d0
-      do ix = nx0, nxN
-        do iz = -nz, nz
-          if ((ix == 0 .and. iz == 0) .or. iy < iy0(iz)) cycle
-          s = s + 0.5d0*(norm2c(V(iy, iz, ix, 1)) + norm2c(V(iy, iz, ix, 2)) + norm2c(V(iy, iz, ix, 3))) &
-              *merge(1.0d0, 2.0d0, ix == 0)
+    ! per radius and ix the sum over m, then over ix on the host
+    lo = py_lo; hi = min(py_hi, ny - 1)
+    l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    if (hi >= lo) then
+      allocate (part(lo:hi, nx0:nxN))
+      !$omp target enter data map(alloc: part)
+      !$omp target teams distribute parallel do collapse(2) default(none) &
+      !$omp shared(V, iy0, part, lo, hi, l_nx0, l_nxN, l_nz) private(iy, ix, iz, s)
+      do ix = l_nx0, l_nxN
+        do iy = lo, hi
+          s = 0.0d0
+          do iz = -l_nz, l_nz
+            if ((ix == 0 .and. iz == 0) .or. iy < iy0(iz)) cycle
+            s = s + 0.5d0*(dreal(V(iy, iz, ix, 1))**2 + dimag(V(iy, iz, ix, 1))**2 &
+                           + dreal(V(iy, iz, ix, 2))**2 + dimag(V(iy, iz, ix, 2))**2 &
+                           + dreal(V(iy, iz, ix, 3))**2 + dimag(V(iy, iz, ix, 3))**2) &
+                *merge(1.0d0, 2.0d0, ix == 0)
+          end do
+          part(iy, ix) = s
         end do
       end do
-      slice_en(iy) = s
-    end do
+      !$omp target update from(part)
+      !$omp target exit data map(delete: part)
+      do iy = lo, hi
+        slice_en(iy) = sum(part(iy, :))
+      end do
+      deallocate (part)
+    end if
     call MPI_Allreduce(MPI_IN_PLACE, slice_en, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
     en = pipe_yz_integr(slice_en)
     call MPI_Allreduce(cfl, cflm, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
     cfl = 0.0d0
     if (has_average) then
-      do iy = py_lo, merge(ny, py_hi, py_last)
+      umax = merge(ny, py_hi, py_last)
+      !$omp target update from(V(py_lo:umax, 0, 0, 1))
+      do iy = py_lo, umax
         umean(iy) = dreal(V(iy, 0, 0, 1))
       end do
     end if
@@ -178,6 +197,7 @@ contains
 
     if (time > 0 .and. floor((time + deltat/2)/dt_field) > floor((time - deltat/2)/dt_field)) then
       nfield = nfield + 1
+      call pipe_V_from_device()
       allocate (G(0:ny, 0:nx, -nz:nz, 3))
       G = 0
       call pipe_gather_local(G)
@@ -189,11 +209,5 @@ contains
       end if
     end if
   end subroutine outstats
-
-  ! CPL's NORM: the squared modulus.
-  pure real(C_DOUBLE) function norm2c(c)
-    complex(C_DOUBLE_COMPLEX), intent(in) :: c
-    norm2c = dreal(c)**2 + dimag(c)**2
-  end function norm2c
 
 end module pipe_driver
