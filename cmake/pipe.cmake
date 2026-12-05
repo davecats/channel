@@ -1,6 +1,7 @@
 # Tests of the pipe target (src/pipe), against dns-pipe's reference data in
 # tests/pipe/data (tests/pipe/reference/README.md).  Each test program takes the
-# data directory as its argument and writes nothing there.
+# data directory as its argument and writes nothing there.  The comparison is
+# against dns-pipe's own axis rows, so all tests run with CHANNEL_PIPE_AXIS=ref.
 
 set(PIPE_TEST_DATA ${CMAKE_SOURCE_DIR}/tests/pipe/data)
 set(PIPE_TEST_DATA_X6 ${CMAKE_SOURCE_DIR}/tests/pipe/data_x6)
@@ -13,7 +14,7 @@ function(add_pipe_test name)
     target_link_libraries(${name} PRIVATE pipe_test_utils)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}> ${PIPE_TEST_DATA}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(${name} PROPERTIES PROCESSORS 1)
+    set_tests_properties(${name} PROPERTIES PROCESSORS 1 ENVIRONMENT CHANNEL_PIPE_AXIS=ref)
 endfunction()
 
 # The end-to-end test drives the whole pipe (MPI included) and writes its
@@ -37,7 +38,7 @@ function(add_pipe_steps_test name nprocs data)
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${nprocs} ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:test_pipe_steps> ${data} ${MPIEXEC_POSTFLAGS}
              WORKING_DIRECTORY ${dir})
-    set_tests_properties(${name} PROPERTIES PROCESSORS ${nprocs} ENVIRONMENT "${ARGN}")
+    set_tests_properties(${name} PROPERTIES PROCESSORS ${nprocs} ENVIRONMENT "CHANNEL_PIPE_AXIS=ref;${ARGN}")
 endfunction()
 
 add_pipe_steps_test(test_pipe_steps 1 ${PIPE_TEST_DATA})

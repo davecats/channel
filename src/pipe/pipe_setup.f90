@@ -422,12 +422,16 @@ contains
     do iy = -1, ny + 1
       rinv(iy) = merge(1.0d0/y(iy), 0.0d0, iy > 0)
     end do
-    axis_limit = .false.; axq = 0.0d0
+    ! Axis treatment (CHANNEL_PIPE_AXIS): limit (default) imposes the r -> 0
+    ! limits of the viscous 1/r terms on row 1; ref keeps dns-pipe's rows
+    ! (first order at the axis; the reference tests use it).
+    axq = 0.0d0
+    axis_limit = y(0) == 0.0d0 .and. ny >= 3
     if (env_text('CHANNEL_PIPE_AXIS', mode)) then
       select case (trim(mode))
-      case ('limit')
-        axis_limit = y(0) == 0.0d0 .and. ny >= 3
-      case ('ref', 'reference', '')
+      case ('limit', '')
+      case ('ref', 'reference')
+        axis_limit = .false.
       case default
         print *, 'ERROR: CHANNEL_PIPE_AXIS = "', trim(mode), '": ref or limit'
         error stop 1
