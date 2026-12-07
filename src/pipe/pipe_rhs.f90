@@ -44,7 +44,7 @@ module pipe_rhs
   use channel_transforms, only: transform_to_physical, transform_back_and_build_rhs
   use ffts
   use fft_kinds, only: fk
-  use env_options, only: env_flag
+  use env_options, only: env_flag, env_text
 #if defined(HAVE_HIP)
   use byte_workspace, only: workspace_reserve
 #endif
@@ -69,6 +69,8 @@ module pipe_rhs
   integer(C_INT), allocatable, save :: grp_y0(:), grp_y1(:)
   ! the velocity maxima per (component, z point, radius) of pipe_compute_cfl
   real(C_DOUBLE), allocatable, save :: cflpart(:, :, :)
+  ! CHANNEL_PIPE_CFL=point (read on the first CFL sample)
+  logical, save :: cfl_point = .false., cfl_mode_read = .false.
 #if defined(HAVE_HIP)
   type(C_PTR), allocatable, save :: zplan_f(:), zplan_b(:)
 #elif defined(HAVE_FFTW) && !defined(HAVE_CUDA)
@@ -324,14 +326,33 @@ contains
     call release_workspace('pipe_cfl')
   end subroutine pipe_start_cfl
 
-  ! max over the own radii (of 0..ny-1) of |u|/dx + |v|/dy + |w|/(r dz), each
-  ! maximum taken separately over the plane, on the odd x points only
-  ! (dns-pipe reads the imaginary halves of its packed real transform), rVVdx
-  ! in physical space.  The maxima per (radius, z point) first, then per radius.
+  ! max over the own radii (of 0..ny-1) of |u|/dx + |v|/dy + |w|/(r dz), on the
+  ! odd x points only (dns-pipe reads the imaginary halves of its packed real
+  ! transform), rVVdx in physical space.  CHANNEL_PIPE_CFL selects how the
+  ! terms combine: ref (default, dns-pipe) takes each maximum separately over
+  ! the plane and adds them; point adds them at each point and takes the
+  ! maximum of the sum, as channel's compute_cfl does.  The maxima per
+  ! (radius, z point) first (cflpart(1:3): |u|, |v|, |w|; cflpart(4): the
+  ! point sum), then per radius.
   subroutine pipe_compute_cfl()
-    real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw
+    real(C_DOUBLE) :: dx, dyl, dzl, rad, mu, mv, mw, mp, au, av, aw
     integer(C_INT) :: i, j, k, lo, hi, l_nz0, l_nzB, l_nxd
+    logical :: l_point
+    character(len=64) :: mode
     ! module scalars as locals in the clauses, as channel's kernels do
+    if (.not. cfl_mode_read) then
+      cfl_mode_read = .true.
+      if (env_text('CHANNEL_PIPE_CFL', mode)) then
+        select case (trim(mode))
+        case ('point'); cfl_point = .true.
+        case ('ref', 'reference', ''); cfl_point = .false.
+        case default
+          print *, 'ERROR: CHANNEL_PIPE_CFL = "', trim(mode), '": ref or point'
+          error stop 1
+        end select
+      end if
+    end if
+    l_point = cfl_point
     dx = PI/(alfa0*nxd)
     lo = py_lo; hi = min(py_hi, ny - 1)
     if (hi < lo) return
@@ -343,51 +364,62 @@ contains
       end if
     end if
     if (.not. allocated(cflpart)) then
-      allocate (cflpart(3, nzB, lo:hi))
+      allocate (cflpart(4, nzB, lo:hi))
       !$omp target enter data map(alloc: cflpart)
     end if
     ! the maxima per radius and z point, then per radius over z
     !$omp target teams distribute parallel do collapse(2) default(none) &
-    !$omp shared(rVVdx, nzdy, cflpart, l_nz0, l_nzB, l_nxd, lo, hi) private(i, j, k, mu, mv, mw)
+    !$omp shared(rVVdx, nzdy, y, dx, cflpart, l_nz0, l_nzB, l_nxd, lo, hi) &
+    !$omp private(i, j, k, mu, mv, mw, mp, au, av, aw, dyl, dzl, rad)
     do i = lo, hi
       do j = 1, l_nzB
-        mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
+        dyl = y(i + 1) - y(i)
+        dzl = 2*PI/max(1, nzdy(i))
+        rad = 0.5d0*(y(i + 1) + y(i))
+        mu = 0.0d0; mv = 0.0d0; mw = 0.0d0; mp = 0.0d0
         if (l_nz0 + j - 1 < nzdy(i)) then
           do k = 2, 2*l_nxd, 2
-            mu = max(mu, abs(real(rVVdx(k, j, i, 1), C_DOUBLE)))
-            mv = max(mv, abs(real(rVVdx(k, j, i, 2), C_DOUBLE)))
-            mw = max(mw, abs(real(rVVdx(k, j, i, 3), C_DOUBLE)))
+            au = abs(real(rVVdx(k, j, i, 1), C_DOUBLE))
+            av = abs(real(rVVdx(k, j, i, 2), C_DOUBLE))
+            aw = abs(real(rVVdx(k, j, i, 3), C_DOUBLE))
+            mu = max(mu, au); mv = max(mv, av); mw = max(mw, aw)
+            mp = max(mp, au/dx + av/dyl + aw/(rad*dzl))
           end do
         end if
-        cflpart(1, j, i) = mu; cflpart(2, j, i) = mv; cflpart(3, j, i) = mw
+        cflpart(1, j, i) = mu; cflpart(2, j, i) = mv; cflpart(3, j, i) = mw; cflpart(4, j, i) = mp
       end do
     end do
     !$omp target teams distribute parallel do default(none) reduction(max:cfl) &
-    !$omp shared(y, nzdy, cflpart, l_nzB, lo, hi, dx) private(i, j, dyl, dzl, rad, mu, mv, mw)
+    !$omp shared(y, nzdy, cflpart, l_nzB, lo, hi, dx, l_point) private(i, j, dyl, dzl, rad, mu, mv, mw, mp)
     do i = lo, hi
       dyl = y(i + 1) - y(i)
       dzl = 2*PI/max(1, nzdy(i))
       rad = 0.5d0*(y(i + 1) + y(i))
-      mu = 0.0d0; mv = 0.0d0; mw = 0.0d0
+      mu = 0.0d0; mv = 0.0d0; mw = 0.0d0; mp = 0.0d0
       do j = 1, l_nzB
         mu = max(mu, cflpart(1, j, i)); mv = max(mv, cflpart(2, j, i)); mw = max(mw, cflpart(3, j, i))
+        mp = max(mp, cflpart(4, j, i))
       end do
-      cfl = max(cfl, mu/dx + mv/dyl + mw/(rad*dzl))
+      if (l_point) then
+        cfl = max(cfl, mp)
+      else
+        cfl = max(cfl, mu/dx + mv/dyl + mw/(rad*dzl))
+      end if
     end do
     call cfl_diagnostic(dx, lo, hi)
   end subroutine pipe_compute_cfl
 
   ! CHANNEL_PIPE_CFL_DIAG=1: on the first call and every 200th, each rank
-  ! prints the three terms of the CFL number (|u|/dx, |v|/dy, |w|/(r dz)) of
-  ! its largest radius and of the radii 0..3 it owns, and the largest CFL
-  ! number over the radii >= 1, 2, 4 and 8 (what deltat would be limited by if
+  ! prints the three terms of the ref CFL number (|u|/dx, |v|/dy, |w|/(r dz))
+  ! of its largest radius and of the radii 0..3 it owns, the largest ref CFL
+  ! number over the radii >= 1, 2, 4 and 8, and the point CFL number (what deltat would be limited by if
   ! the azimuthal resolution near the axis were coarser).  Diagnostic only.
   subroutine cfl_diagnostic(dx, lo, hi)
     real(C_DOUBLE), intent(in) :: dx
     integer(C_INT), intent(in) :: lo, hi
     logical, save :: first = .true., on = .false.
     integer(C_INT), save :: ncall = 0
-    real(C_DOUBLE) :: t(3), tot, best, from(4)
+    real(C_DOUBLE) :: t(3), tot, best, from(4), pt, pbest
     integer(C_INT) :: i, ib, k
     integer(C_INT), parameter :: FROM_ROW(4) = [1, 2, 4, 8]
     if (first) then
@@ -398,10 +430,11 @@ contains
     ncall = ncall + 1
     if (mod(ncall - 1, 200) /= 0) return
     !$omp target update from(cflpart)
-    best = -1.0d0; ib = lo; from = 0.0d0
+    best = -1.0d0; ib = lo; from = 0.0d0; pbest = 0.0d0
     do i = lo, hi
       call terms(i, t)
       tot = sum(t)
+      pbest = max(pbest, maxval(cflpart(4, :, i)))
       if (tot > best) then
         best = tot; ib = i
       end if
@@ -410,13 +443,14 @@ contains
       end do
     end do
     call terms(ib, t)
-    write (*, '(A,I0,A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3,A,4ES11.3)') 'CFL_DIAG call ', ncall, ' rank ', iproc, &
+    write (*, '(A,I0,A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3,A,4ES11.3,A,ES11.3)') 'CFL_DIAG call ', ncall, ' rank ', iproc, &
       ' max row ', ib, ' r ', 0.5d0*(y(ib) + y(ib + 1)), ' nzdy ', nzdy(ib), ' u,v,w terms', t, ' total', best, &
-      ' max rows>=1,2,4,8', from
+      ' max rows>=1,2,4,8', from, ' point', pbest
     do i = lo, min(hi, 3)
       call terms(i, t)
-      write (*, '(A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3)') 'CFL_DIAG call ', ncall, ' row ', i, ' r ', &
-        0.5d0*(y(i) + y(i + 1)), ' nzdy ', nzdy(i), ' u,v,w terms', t, ' total', sum(t)
+      pt = maxval(cflpart(4, :, i))
+      write (*, '(A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3,A,ES11.3)') 'CFL_DIAG call ', ncall, ' row ', i, ' r ', &
+        0.5d0*(y(i) + y(i + 1)), ' nzdy ', nzdy(i), ' u,v,w terms', t, ' total', sum(t), ' point', pt
     end do
   contains
     subroutine terms(i, t)
