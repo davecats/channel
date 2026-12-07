@@ -44,6 +44,7 @@ module pipe_rhs
   use channel_transforms, only: transform_to_physical, transform_back_and_build_rhs
   use ffts
   use fft_kinds, only: fk
+  use env_options, only: env_flag
 #if defined(HAVE_HIP)
   use byte_workspace, only: workspace_reserve
 #endif
@@ -373,7 +374,59 @@ contains
       end do
       cfl = max(cfl, mu/dx + mv/dyl + mw/(rad*dzl))
     end do
+    call cfl_diagnostic(dx, lo, hi)
   end subroutine pipe_compute_cfl
+
+  ! CHANNEL_PIPE_CFL_DIAG=1: on the first call and every 200th, each rank
+  ! prints the three terms of the CFL number (|u|/dx, |v|/dy, |w|/(r dz)) of
+  ! its largest radius and of the radii 0..3 it owns, and the largest CFL
+  ! number over the radii >= 1, 2, 4 and 8 (what deltat would be limited by if
+  ! the azimuthal resolution near the axis were coarser).  Diagnostic only.
+  subroutine cfl_diagnostic(dx, lo, hi)
+    real(C_DOUBLE), intent(in) :: dx
+    integer(C_INT), intent(in) :: lo, hi
+    logical, save :: first = .true., on = .false.
+    integer(C_INT), save :: ncall = 0
+    real(C_DOUBLE) :: t(3), tot, best, from(4)
+    integer(C_INT) :: i, ib, k
+    integer(C_INT), parameter :: FROM_ROW(4) = [1, 2, 4, 8]
+    if (first) then
+      call env_flag('CHANNEL_PIPE_CFL_DIAG', on)
+      first = .false.
+    end if
+    if (.not. on) return
+    ncall = ncall + 1
+    if (mod(ncall - 1, 200) /= 0) return
+    !$omp target update from(cflpart)
+    best = -1.0d0; ib = lo; from = 0.0d0
+    do i = lo, hi
+      call terms(i, t)
+      tot = sum(t)
+      if (tot > best) then
+        best = tot; ib = i
+      end if
+      do k = 1, 4
+        if (i >= FROM_ROW(k)) from(k) = max(from(k), tot)
+      end do
+    end do
+    call terms(ib, t)
+    write (*, '(A,I0,A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3,A,4ES11.3)') 'CFL_DIAG call ', ncall, ' rank ', iproc, &
+      ' max row ', ib, ' r ', 0.5d0*(y(ib) + y(ib + 1)), ' nzdy ', nzdy(ib), ' u,v,w terms', t, ' total', best, &
+      ' max rows>=1,2,4,8', from
+    do i = lo, min(hi, 3)
+      call terms(i, t)
+      write (*, '(A,I0,A,I0,A,F9.6,A,I0,A,3ES11.3,A,ES11.3)') 'CFL_DIAG call ', ncall, ' row ', i, ' r ', &
+        0.5d0*(y(i) + y(i + 1)), ' nzdy ', nzdy(i), ' u,v,w terms', t, ' total', sum(t)
+    end do
+  contains
+    subroutine terms(i, t)
+      integer(C_INT), intent(in) :: i
+      real(C_DOUBLE), intent(out) :: t(3)
+      t(1) = maxval(cflpart(1, :, i))/dx
+      t(2) = maxval(cflpart(2, :, i))/(y(i + 1) - y(i))
+      t(3) = maxval(cflpart(3, :, i))/(0.5d0*(y(i + 1) + y(i))*2*PI/max(1, nzdy(i)))
+    end subroutine terms
+  end subroutine cfl_diagnostic
 
   ! Component m of V into VVdz(:, :, :, to), each radius with its own size
   ! (modes 0..M at 1..M+1, -M..-1 at N-M+1..N, zero elsewhere and beyond N),
