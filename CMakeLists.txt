@@ -196,9 +196,9 @@ set(CHANNEL_CORE_LIBS spectral_core channel_core)
 
 # The pipe target: dns-pipe's discretisation (coupled p, u, v, w in cylindrical
 # coordinates, see src/pipe) on spectral_core, without the channel physics.
-# Its transforms exist for the FFTW (CPU) backend only so far, so it is built by
-# default there and only on request elsewhere (-DCHANNEL_BUILD_PIPE=ON), where
-# it compiles but stops at start-up.
+# It runs on the FFTW (CPU) and HIP backends (CUDA: compiles but stops at
+# start-up); built by default with GNU Fortran, elsewhere on request
+# (-DCHANNEL_BUILD_PIPE=ON).
 if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
     set(_pipe_default ON)
 else()

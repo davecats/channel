@@ -1,0 +1,9 @@
+nx=384	ny=224	nz=384
+alpha0=0.5
+htcoef = 1.5
+Re=19000
+meanflowx=0.25
+u_conv=0.0
+cflmax=1.0	t_max=2770
+dt_field=40	time_from_restart=no
+restart_file=init.dat
