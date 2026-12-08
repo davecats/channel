@@ -604,10 +604,14 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
     endforeach()
     message(STATUS "hipfort_DIR = ${hipfort_DIR}")
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
-    # The offload linker requires position-independent host objects.
-    set_target_properties(channel_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    # The offload linker requires position-independent host objects, in every
+    # core library: channel_nccl_p2p.c and roctx.f90 sit in spectral_core, and
+    # the pipe target links spectral_core without channel_core.
     find_package(rocprofiler-sdk-roctx REQUIRED CONFIG)
-    target_link_libraries(channel_core PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        set_target_properties(${_lib} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_link_libraries(${_lib} PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+    endforeach()
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O2 -fopenmp -fopenmp -fopenmp-targets=amdgcn-amd-amdhsa --offload-arch=gfx942")
 
     find_package(hipfort REQUIRED COMPONENTS hip hipfft)
