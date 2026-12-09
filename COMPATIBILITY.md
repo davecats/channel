@@ -73,6 +73,14 @@ checklist at the end.**
     through a small kernel-free routine with its own local `use`
     (`register_matrix_free` in `channel_equations`, from the PR #26 nvfortran
     fixes), never with a module-level `use`.
+- **Open instance (Dec 2026):** `src/pipe/pipe_rhs.f90` does not build with
+  nvfortran 25.9: `y must appear in a SHARED or PRIVATE clause` at the
+  kernels of `pipe_compute_cfl` and `explicit_rhs` (`y` from `channel_grid`).
+  Moving the `channel_transforms` import into the routines, narrowing
+  `use ffts` to an `only:` list, and dropping the module's `private`
+  statement did not help; dropping `default(none)` only moves the error to
+  the next kernel. `CHANNEL_BUILD_PIPE` is OFF by default on nvfortran for
+  now.
 - Related, older rules (Aug 2026): a module must not both `use` another module
   and declare its own `!$omp declare target` variables; device-callable
   procedures cannot cross a module boundary (`nvlink` undefined references;
@@ -162,6 +170,15 @@ checklist at the end.**
   -- -k`) to see every error of a port at once.
 - CCE compiles slowly (the three trees of PR #26 took ~50 min on Hunter with
   32 build jobs); start that build first.
+- **Per-target settings must cover every core library.** amdflang's offload
+  linker needs position-independent host objects and roctx in every library
+  that holds `channel_nccl_p2p.c` or `roctx.f90`. PR #30 set both on
+  `channel_core`; PR #31 then moved those files into `spectral_core`, which
+  the pipe target links without `channel_core`, and the merged tree failed with
+  `ld.lld: relocation R_X86_64_32 … recompile with -fPIC` (fixed in 28ab15f).
+  Apply such settings in `foreach(_lib IN LISTS CHANNEL_CORE_LIBS)`, never to
+  one named library, and rebuild on Hunter after any change to the library
+  split.
 
 ## 11. A branch in front of a collective must be the same on every rank
 
