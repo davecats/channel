@@ -123,3 +123,6 @@ local_mpi_*
 local_nccl*
 test_2xa100*
 ncu_runs*
+
+# dns-pipe reference dumps of the pipe tests (tests/pipe/reference/README.md)
+!tests/pipe/data/*.bin

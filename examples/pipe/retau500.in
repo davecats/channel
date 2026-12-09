@@ -1,0 +1,9 @@
+nx=512	ny=160	nz=256
+alpha0=0.25
+htcoef = 1.8
+Re=8500
+meanflowx=0.5
+u_conv=0.0
+deltat=0.005	t_max=0.06
+dt_field=100	time_from_restart=no
+restart_file=

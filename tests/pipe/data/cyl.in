@@ -1,0 +1,9 @@
+nx=4	ny=24	nz=8
+alpha0=0.5
+htcoef = 1.2
+Re=3000
+meanflowx=0.25
+u_conv=0.0
+deltat=0.002	t_max=0.004
+dt_field=0.002	time_from_restart=no
+restart_file=S0.dat

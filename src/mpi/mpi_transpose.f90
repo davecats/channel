@@ -88,9 +88,10 @@
 
   CONTAINS
 
-    subroutine setup_y_decomposition(ny, nlines_z, nx_lines)
+    subroutine setup_y_decomposition(ny, nlines_z, nx_lines, y_first_rows)
       implicit none
       integer(C_INT), intent(in) :: ny, nlines_z, nx_lines
+      integer(C_INT), optional, intent(in) :: y_first_rows(0:)
       integer(C_INT) :: rank, first_x, x_count, base_count, remainder
 
       ! For y slabs, the x subrange is further decomposed instead of a pencil decomposition
@@ -122,7 +123,11 @@
         yslab_line_count_by_rank(rank) = x_count*nlines_z
         yslab_first_line_by_rank(rank) = first_x*nlines_z + 1
 
-        yslab_active_first_y_by_rank(rank) = y_split_first(rank, ny, npy_grid)
+        if (present(y_first_rows)) then
+          yslab_active_first_y_by_rank(rank) = y_first_rows(rank)
+        else
+          yslab_active_first_y_by_rank(rank) = y_split_first(rank, ny, npy_grid)
+        end if
       end do
 
       yslab_owned_first_line = yslab_first_line_by_rank(ipy)
@@ -804,10 +809,13 @@
 
     !------- Divide the problem in pencils ---------!
     !-----------------------------------------------!
-    SUBROUTINE init_MPI(nxpp, nz, ny, nzd, nPhi, overlapping, npy_requested, suppress_verbose)
+    ! y_first_rows (optional): the first interior row of each y rank,
+    ! y_first_rows(0:npy) with y_first_rows(npy) = ny, instead of the default split.
+    SUBROUTINE init_MPI(nxpp, nz, ny, nzd, nPhi, overlapping, npy_requested, suppress_verbose, y_first_rows)
       integer(C_INT), intent(in)  :: nxpp, nz, ny, nzd, nPhi, npy_requested
       logical, intent(in) :: overlapping
       logical, optional, intent(in) :: suppress_verbose
+      integer(C_INT), optional, intent(in) :: y_first_rows(0:)
       integer, parameter :: ndims = 4
       integer :: i, color, key
       integer :: array_of_sizes(ndims), array_of_subsizes(ndims), array_of_starts(ndims), ierror
@@ -843,8 +851,13 @@
       call MPI_Comm_split(MPI_COMM_WORLD, color, key, MPI_COMM_Y, ierr)
       ! Calculate domain division in wall-normal direction.
       ! ny0:nyN are the only persistent y-partition variables.
-      ny0 = y_split_first(ipy, ny, npy_grid)
-      nyN = y_split_first(ipy + 1, ny, npy_grid) - 1
+      if (present(y_first_rows)) then
+        ny0 = y_first_rows(ipy)
+        nyN = y_first_rows(ipy + 1) - 1
+      else
+        ny0 = y_split_first(ipy, ny, npy_grid)
+        nyN = y_split_first(ipy + 1, ny, npy_grid) - 1
+      end if
 
       ! Local write extent, including physical ghost rows only on the end ranks.
       miny_local = ny0
@@ -863,7 +876,7 @@
       nz0 = ipxz*nzd/npxz
       nzN = (ipxz + 1)*nzd/npxz - 1
       nzB = nzN - nz0 + 1
-      call setup_y_decomposition(ny, 2*nz + 1, nxB)
+      call setup_y_decomposition(ny, 2*nz + 1, nxB, y_first_rows)
       has_average = (nx0 == 0)
       !$omp target update to(npy_grid, npxz, ipy, ipxz, nx0, nxN, nxB, nz0, nzN, nzB, ny0, nyN)
       fft_transpose_is_local = (nzB == nzd)

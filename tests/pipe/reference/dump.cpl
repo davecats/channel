@@ -1,0 +1,50 @@
+! Reference dumps of dns-pipe for the unit tests of the pipe target.
+! USEs the unmodified dns-pipe sources (primcylsync.cpl reads cyl.in and the
+! restart field, exactly as pipe.cpl does) and then runs one time step the way
+! pipe.cpl does, writing the state after every call.  See README.md.
+USE primcylsync
+
+! Setup: grid, transform sizes and every coefficient table.
+FILE fs=CREATE("setup.bin")
+WRITE BINARY TO fs nx, ny, nz, nxd
+WRITE BINARY TO fs y, iy0(0..nz)
+DO WRITE BINARY TO fs nzd(iy) FOR iy=0 TO ny
+LOOP FOR iy=1 TO ny-1 AND j=-1 TO 1
+  WRITE BINARY TO fs derivatives(iy,j).d0, derivatives(iy,j).d1, derivatives(iy,j).drd
+REPEAT
+WRITE BINARY TO fs d10, d1n
+LOOP FOR iz=0 TO nz AND ieq=0 TO 3 AND j=0 TO 2
+  WRITE BINARY TO fs dc(iz,ieq,j)
+REPEAT
+CLOSE fs
+
+! V for iy = 0..ny (row 0 included), ix = 0..nx, iz = -nz..nz where iy >= iy0(iz).
+SUBROUTINE dumpV(STRING name)
+  FILE g=CREATE(name)
+  LOOP FOR iy=0 TO ny AND ix=0 TO nx AND iz=-nz TO nz EXCEPT iy<iy0(iz)
+    WRITE BINARY TO g V(ix,iz,iy)
+  REPEAT
+  CLOSE g
+END dumpV
+
+! oldrhs for iy = iy0(iz)+1..ny-1.
+SUBROUTINE dumpold(STRING name)
+  FILE g=CREATE(name)
+  LOOP FOR iy=1 TO ny-1 AND ix=0 TO nx AND iz=-nz TO nz EXCEPT iy<iy0(iz)+1
+    WRITE BINARY TO g oldrhs(ix,iz,iy,1)
+  REPEAT
+  CLOSE g
+END dumpold
+
+dumpV("V0.bin")
+time=~+deltat; substep=0
+buildrhs(RK1_rai); dumpV("rhs1.bin"); dumpold("old1.bin")
+linsolve(RK1_rai_coeff*deltat); dumpV("sol1.bin")
+computeflowrate(); dumpV("V1.bin")
+buildrhs(RK2_rai); dumpV("rhs2.bin"); dumpold("old2.bin")
+linsolve(RK2_rai_coeff*deltat); dumpV("sol2.bin")
+computeflowrate(); dumpV("V2.bin")
+buildrhs(RK3_rai); dumpV("rhs3.bin"); dumpold("old3.bin")
+linsolve(RK3_rai_coeff*deltat); dumpV("sol3.bin")
+computeflowrate(); dumpV("V3.bin")
+FILE ff=CREATE("flowx.bin"); WRITE BINARY TO ff flowx; CLOSE ff
