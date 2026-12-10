@@ -28,14 +28,21 @@
 !
 ! Device: the assembly, the stash of the products, the right-hand side and the
 ! CFL number are target kernels; the azimuthal transforms are FFTW plans on
-! the CPU and hipFFT plans on the GPU, one per group of consecutive radii with
-! the same size; the transform buffers live in the FFT workspace (ffts), which
-! is acquired around each round trip.  V is updated to the device at the start
-! of pipe_buildrhs and prhs back to the host at its end, since the solve still
-! runs on the host; pold stays on the device.  CUDA has no path yet.
+! the CPU and hipFFT / cuFFT plans on the GPU, one per group of consecutive
+! radii with the same size; the transform buffers live in the FFT workspace
+! (ffts), which is acquired around each round trip.  V is updated to the device
+! at the start of pipe_buildrhs and prhs back to the host at its end; pold
+! stays on the device.
 module pipe_rhs
 
   use, intrinsic :: iso_c_binding
+#if defined(HAVE_CUDA)
+  ! First, before anything that brings channel_grid's y: nvfortran 25.9 then
+  ! rejects every default(none) kernel that names y ("y must appear in a SHARED
+  ! or PRIVATE clause") once cudafor is seen after y -- here through
+  ! spectral_products and ffts.  COMPATIBILITY.md, section 3.
+  use cudafor, only: cudaDeviceSynchronize
+#endif
   use channel_grid
   use channel_state
   use pipe_grid
@@ -45,7 +52,7 @@ module pipe_rhs
   use ffts
   use fft_kinds, only: fk
   use env_options, only: env_flag, env_text
-#if defined(HAVE_HIP)
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
   use byte_workspace, only: workspace_reserve
 #endif
 
@@ -73,7 +80,9 @@ module pipe_rhs
   logical, save :: cfl_point = .false., cfl_mode_read = .false.
 #if defined(HAVE_HIP)
   type(C_PTR), allocatable, save :: zplan_f(:), zplan_b(:)
-#elif defined(HAVE_FFTW) && !defined(HAVE_CUDA)
+#elif defined(HAVE_CUDA)
+  integer, allocatable, save :: zplan_f(:), zplan_b(:)
+#elif defined(HAVE_FFTW)
   type(C_PTR), allocatable, save :: zplan_f(:), zplan_b(:)
 #endif
 
@@ -89,7 +98,7 @@ contains
   ! buffers, prhs, pold, the stash, the plans, and the data on the device.
   subroutine pipe_rhs_init()
     integer(C_INT) :: i, g, ng
-#if defined(HAVE_HIP)
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
     integer(C_SIZE_T) :: nbytes
 #endif
     if (allocated(prhs)) deallocate (prhs)
@@ -105,10 +114,12 @@ contains
     call init_hipfft(nxd, nxB, nzd, nzB, nPhi, overlapping)
     call get_fft_workspace_bytes_for_dims(nxd, nxB, nzd, nzB, nPhi, overlapping, nbytes)
     call workspace_reserve(nbytes)
-#elif defined(HAVE_FFTW) && !defined(HAVE_CUDA)
+#elif defined(HAVE_CUDA)
+    call init_cufft(nxd, nxB, nzd, nzB, nPhi, overlapping)
+    call get_fft_workspace_bytes_for_dims(nxd, nxB, nzd, nzB, nPhi, overlapping, nbytes)
+    call workspace_reserve(nbytes)
+#elif defined(HAVE_FFTW)
     call init_fft(nxd, nxB, nzd, nzB, nPhi, overlapping)
-#else
-    error stop 'pipe_rhs: the pipe has no CUDA transform path'
 #endif
 
     ! groups of consecutive radii with the same size
@@ -201,7 +212,72 @@ contains
     deallocate (zplan_f, zplan_b)
   end subroutine destroy_zplans
 
-#elif defined(HAVE_FFTW) && !defined(HAVE_CUDA)
+#elif defined(HAVE_CUDA)
+#ifdef CHANNEL_SINGLE
+#define PIPE_CUFFT_TYPE CUFFT_C2C
+#define PIPE_CUFFT_EXEC cufftExecC2C
+#else
+#define PIPE_CUFFT_TYPE CUFFT_Z2Z
+#define PIPE_CUFFT_EXEC cufftExecZ2Z
+#endif
+  ! As the HIP plans: one per group, nzdy points, the nxB lines of each of its
+  ! radii, lines nzd apart (VVdz(1:nzd, 1:nxB, iy)).
+  subroutine make_zplans()
+    use cufft
+    integer :: n(1), emb(1)
+    integer(C_INT) :: g, istat
+    allocate (zplan_f(size(grp_y0)), zplan_b(size(grp_y0)))
+    emb(1) = nzd
+    do g = 1, size(grp_y0)
+      n(1) = nzdy(grp_y0(g))
+      istat = cufftCreate(zplan_f(g))
+      if (istat == 0) istat = cufftPlanMany(zplan_f(g), 1, n, emb, 1, nzd, emb, 1, nzd, PIPE_CUFFT_TYPE, &
+                                            nxB*(grp_y1(g) - grp_y0(g) + 1))
+      if (istat /= 0) print *, 'pipe_rhs: cufftPlanMany failed', istat
+      istat = cufftCreate(zplan_b(g))
+      if (istat == 0) istat = cufftPlanMany(zplan_b(g), 1, n, emb, 1, nzd, emb, 1, nzd, PIPE_CUFFT_TYPE, &
+                                            nxB*(grp_y1(g) - grp_y0(g) + 1))
+      if (istat /= 0) print *, 'pipe_rhs: cufftPlanMany failed', istat
+    end do
+  end subroutine make_zplans
+
+  ! The device address from a target dummy, as ffts does.
+  subroutine ztransform(buf, forward)
+    integer(C_INT), intent(in) :: buf
+    logical, intent(in) :: forward
+    call ztransform_buffer(VVdz(:, :, :, buf), forward)
+  end subroutine ztransform
+
+  subroutine ztransform_buffer(x, forward)
+    use cufft
+    complex(fk), intent(inout), target :: x(:, :, ny0 - 2:)
+    logical, intent(in) :: forward
+    integer(C_INT) :: g, istat
+    !$omp target data use_device_addr(x)
+    istat = cudaDeviceSynchronize()
+    do g = 1, size(grp_y0)
+      if (forward) then
+        istat = PIPE_CUFFT_EXEC(zplan_f(g), x(1, 1, grp_y0(g)), x(1, 1, grp_y0(g)), CUFFT_FORWARD)
+      else
+        istat = PIPE_CUFFT_EXEC(zplan_b(g), x(1, 1, grp_y0(g)), x(1, 1, grp_y0(g)), CUFFT_INVERSE)
+      end if
+      if (istat /= 0) print *, 'pipe_rhs: cufftExec failed', istat
+    end do
+    istat = cudaDeviceSynchronize()
+    !$omp end target data
+  end subroutine ztransform_buffer
+
+  subroutine destroy_zplans()
+    use cufft
+    integer(C_INT) :: g, istat
+    if (.not. allocated(zplan_f)) return
+    do g = 1, size(zplan_f)
+      istat = cufftDestroy(zplan_f(g)); istat = cufftDestroy(zplan_b(g))
+    end do
+    deallocate (zplan_f, zplan_b)
+  end subroutine destroy_zplans
+
+#elif defined(HAVE_FFTW)
   subroutine make_zplans()
     integer(C_INT) :: g, n(1), emb(1)
     allocate (zplan_f(size(grp_y0)), zplan_b(size(grp_y0)))
@@ -242,16 +318,6 @@ contains
     deallocate (zplan_f, zplan_b)
   end subroutine destroy_zplans
 
-#else
-  subroutine make_zplans()
-  end subroutine make_zplans
-  subroutine ztransform(buf, forward)
-    integer(C_INT), intent(in) :: buf
-    logical, intent(in) :: forward
-    error stop 'pipe_rhs: the pipe has no CUDA transform path'
-  end subroutine ztransform
-  subroutine destroy_zplans()
-  end subroutine destroy_zplans
 #endif
 
   subroutine pipe_rhs_free()
@@ -291,14 +357,14 @@ contains
 
   subroutine acquire_workspace(owner)
     character(len=*), intent(in) :: owner
-#if defined(HAVE_HIP)
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
     call acquire_fft_workspace(owner)
 #endif
   end subroutine acquire_workspace
 
   subroutine release_workspace(owner)
     character(len=*), intent(in) :: owner
-#if defined(HAVE_HIP)
+#if defined(HAVE_HIP) || defined(HAVE_CUDA)
     call release_fft_workspace(owner)
 #endif
   end subroutine release_workspace
