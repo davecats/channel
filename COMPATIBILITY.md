@@ -73,14 +73,19 @@ checklist at the end.**
     through a small kernel-free routine with its own local `use`
     (`register_matrix_free` in `channel_equations`, from the PR #26 nvfortran
     fixes), never with a module-level `use`.
-- **Open instance (Dec 2026):** `src/pipe/pipe_rhs.f90` does not build with
-  nvfortran 25.9: `y must appear in a SHARED or PRIVATE clause` at the
-  kernels of `pipe_compute_cfl` and `explicit_rhs` (`y` from `channel_grid`).
-  Moving the `channel_transforms` import into the routines, narrowing
-  `use ffts` to an `only:` list, and dropping the module's `private`
-  statement did not help; dropping `default(none)` only moves the error to
-  the next kernel. `CHANNEL_BUILD_PIPE` is OFF by default on nvfortran for
-  now.
+- **The name `y` and `cudafor` (Dec 2026, the pipe).** A different leak with
+  the same message: once a scope sees `cudafor` (directly, or through `cufft`,
+  `ffts`, `spectral_products`, `channel_transforms`) *after* it has seen
+  `channel_grid`'s `y`, nvfortran 25.9 rejects every `default(none)` kernel
+  that names `y`. Only `y` is affected (`dy`, `k2` and a module-local `y` are
+  fine); renaming on import (`yr => y`) does not help (the message still says
+  `y`); reordering the scope's own `use` lines does not help when a module it
+  imports already saw them in the wrong order (`spectral_products`: `use
+  channel_grid` before `use ffts`). What works: `use cudafor, only:
+  cudaDeviceSynchronize` (under `HAVE_CUDA`) as the **first** `use` of the
+  module, before anything that brings `y` (`src/pipe/pipe_rhs.f90`).
+  Minimal reproducer: `use channel_grid` then `use cudafor, only:
+  cudaDeviceSynchronize`, and a kernel `default(none) shared(y, ...)`.
 - Related, older rules (Aug 2026): a module must not both `use` another module
   and declare its own `!$omp declare target` variables; device-callable
   procedures cannot cross a module boundary (`nvlink` undefined references;
