@@ -219,8 +219,6 @@ if(CHANNEL_BUILD_PIPE)
     )
     target_link_libraries(pipe_core PUBLIC spectral_core)
     list(APPEND CHANNEL_CORE_LIBS pipe_core)
-    add_executable(pipe ${CHANNEL_SOURCE_DIR}/pipe/pipe.f90)
-    target_link_libraries(pipe PRIVATE pipe_core)
     message(STATUS "Pipe target: on")
 endif()
 
@@ -300,10 +298,29 @@ foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
 endforeach()
 
 # --------------------------------------------------------------------
-# Executable
+# Executables
 # --------------------------------------------------------------------
-add_executable(channel ${CHANNEL_SOURCE_DIR}/channel/channel.f90)
-target_link_libraries(channel PRIVATE channel_core)
+# ff runs either geometry (src/ff.f90): from its argument, else from the name it
+# runs under, else from the deck it finds.  The targets channel and pipe build
+# ff and the links of that name next to it, so `channel` and `pipe` work as
+# they always did, and `--target channel` / `--target pipe` still build them.
+add_executable(ff ${CHANNEL_SOURCE_DIR}/ff.f90)
+target_link_libraries(ff PRIVATE channel_core)
+set(FF_GEOMETRIES channel)
+if(CHANNEL_BUILD_PIPE)
+    target_link_libraries(ff PRIVATE pipe_core)
+    target_compile_definitions(ff PRIVATE FF_WITH_PIPE)
+    list(APPEND FF_GEOMETRIES pipe)
+endif()
+foreach(_geometry IN LISTS FF_GEOMETRIES)
+    add_custom_target(${_geometry} ALL
+        COMMAND ${CMAKE_COMMAND} -E remove -f ${_geometry}
+        COMMAND ${CMAKE_COMMAND} -E create_symlink ff ${_geometry}
+        WORKING_DIRECTORY $<TARGET_FILE_DIR:ff>
+        COMMENT "${_geometry} -> ff"
+        VERBATIM)
+    add_dependencies(${_geometry} ff)
+endforeach()
 
 add_executable(post_pressure ${CHANNEL_SOURCE_DIR}/channel/post/post_pressure.f90)
 target_link_libraries(post_pressure PRIVATE channel_core)
@@ -361,6 +378,7 @@ target_link_libraries(test_scalar_neumann PRIVATE channel_core)
 # Add a CTest target
 enable_testing()
 include(cmake/channel_tests.cmake)
+include(cmake/ff_tests.cmake)
 if(CHANNEL_BUILD_PIPE)
     include(cmake/pipe_tests.cmake)
 endif()

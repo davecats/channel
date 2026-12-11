@@ -1,6 +1,6 @@
-# Pipe flow (`pipe` target)
+# Pipe flow
 
-The `pipe` executable is a port of dns-pipe (Luchini & Quadrio, CPL) to this code base: the same
+The pipe geometry of F&F (`ff` with a `cyl.in` deck) is a port of dns-pipe (Luchini & Quadrio, CPL) to this code base: the same
 discretisation (Fourier in the axial and azimuthal directions, three-point compact finite
 differences in r, p, u, v, w solved together as 4x4 block-tridiagonal lines, azimuthal modes
 truncated near the axis by iy0(m)), with F&F's transposes, FFTs and GPU kernels. Sources in
@@ -9,7 +9,7 @@ truncated near the axis by iy0(m)), with F&F's transposes, FFTs and GPU kernels.
 ## Build and run
 
     cmake -B build -DCHANNEL_BUILD_PIPE=ON ...     # default ON with GNU Fortran (CPU) and nvfortran (NVIDIA)
-    cmake --build build --target pipe
+    cmake --build build              # ff, and the links channel and pipe to it
 
 The run directory needs `cyl.in` (one of the decks here, renamed) and the start field named by
 `restart_file`. Output: `Runtime.dat` (one line per step: time, wall shear -dU/dr, centreline
@@ -18,7 +18,7 @@ velocity, flow rate, fluctuation energy, CFL*deltat, deltat) and `vfield<n>.dat`
 
     cp examples/pipe/retau180.in run/cyl.in
     python3 tools/pipe/initfield.py run/cyl.in run/init.dat --amp 0.05 --noise 1e-4
-    cd run && CHANNEL_NPY=4 mpiexec -n 4 ../build/pipe
+    cd run && CHANNEL_NPY=4 mpiexec -n 4 ../build/ff
 
 Units: radius 1, `Re` = 1/nu, `meanflowx` = int u r dr = U_b/2, so `Re=5300`, `meanflowx=0.25`
 is Re_b = U_b D/nu = 5300. `cflmax` > 0 adapts deltat; `time_from_restart=yes` continues the
