@@ -5,15 +5,16 @@
 Fast&Fourier (F&F) is a DNS code for the incompressible Navier-Stokes
 equations in two wall-bounded geometries:
 
-- **plane channel** (the `channel` executable): Fourier expansions in the
+- **plane channel**: Fourier expansions in the
   periodic streamwise and spanwise directions, compact wall-normal operators;
-- **circular pipe** (the `pipe` executable): a port of dns-pipe (Luchini &
+- **circular pipe**: a port of dns-pipe (Luchini &
   Quadrio) with Fourier expansions in the axial and azimuthal directions and
   three-point compact finite differences in the radius; see
   [Pipe Flow](#pipe-flow).
 
 Both share MPI decomposition in the wall-parallel and wall-normal directions,
 the transposes, the FFT backends and optional GPU acceleration on NVIDIA and AMD.
+One executable, `ff`, runs either geometry; see [Running](#running).
 
 <img align="left" src=".cover_pic.png">
 <p>
@@ -26,7 +27,7 @@ at a friction Reynolds number of Re_tau = 500<br/>
 
 ## Current Features
 
-- Plane channel flow (`channel`) and pipe flow (`pipe`) on the same machinery.
+- Plane channel flow and pipe flow on the same machinery, from one executable (`ff`).
 - CPU builds with GNU or Intel-like Fortran compilers, MPI, and FFTW.
 - GPU builds for NVIDIA/NVHPC with cuFFT, cuSPARSE, CUDA runtime, and optional NCCL.
 - GPU builds for AMD/Cray or LLVM Flang with hipfort, hipFFT, hipSPARSE, and optional RCCL.
@@ -49,6 +50,7 @@ See [`src/channel/README.md`](src/channel/README.md) for which file to edit for
 which change.
 
 ```text
+src/ff.f90                   The executable `ff`: picks the geometry, runs it
 src/common/                  Shared by both geometries
   numerics/                  Grid and decomposition, run state, the spectral <->
                              physical round trip and its products, banded LU
@@ -58,7 +60,6 @@ src/common/                  Shared by both geometries
   util/                      Environment options, scratch workspace, profiler
                              markers, build-time switches (build_options.h)
 src/channel/                 Plane channel
-  channel.f90                The channel executable (`channel`)
   physics/                   The equations, their operators, the boundary
                              conditions, the start field -- what you edit
   numerics/                  Compact stencils and the wall-normal component
@@ -70,7 +71,7 @@ src/channel/                 Plane channel
   post/                      post_pressure and post_convvelo executables
   test/                      Fortran test programs
 src/pipe/                    Circular pipe: grid, right-hand side, coupled
-                             radial solve, I/O, the `pipe` executable; test/
+                             radial solve, I/O, driver; test/
 cmake/                       CMake helper modules; channel_tests.cmake and
                              pipe_tests.cmake define the tests
 tests/channel/, tests/pipe/  Test input and reference data
@@ -154,14 +155,16 @@ For LLVM Flang, the current CMake path is configured for AMD offload and uses
 
 ### The Pipe Target
 
-`pipe` is built by default with GNU Fortran (CPU) and nvfortran (NVIDIA GPU);
-with the other compilers, add `-DCHANNEL_BUILD_PIPE=ON` to the configure line
-above, e.g. `tools/hunter/build_hunter_amd.sh -DCHANNEL_BUILD_PIPE=ON`:
+The pipe is built into `ff` by default with GNU Fortran (CPU) and nvfortran
+(NVIDIA GPU); with the other compilers, add `-DCHANNEL_BUILD_PIPE=ON` to the
+configure line above, e.g. `tools/hunter/build_hunter_amd.sh -DCHANNEL_BUILD_PIPE=ON`:
 
 ```bash
 cmake -S . -B build -DCHANNEL_BUILD_PIPE=ON ...   # compiler options as above
-cmake --build build --target pipe -j
+cmake --build build -j
 ```
+
+Without it, `ff pipe` stops with a message saying so.
 
 It runs on the FFTW (CPU), CUDA (NVIDIA) and HIP (AMD, tested with LLVM Flang)
 backends. `ctest -R pipe` runs its tests, which compare against dns-pipe's
@@ -187,12 +190,25 @@ The scalar wall condition used to be a second such option,
 
 ## Running
 
+The build produces one executable, `ff`, and next to it the links `channel`
+and `pipe` to it. `ff` decides which geometry to run, in this order:
+
+1. from its argument: `ff channel` or `ff pipe`;
+2. from the name it was started under: `channel` or `pipe`;
+3. from the deck in the working directory: `dns.in` runs the channel, `cyl.in`
+   the pipe. With both, or neither, it stops and says so.
+
+So `mpirun -np 4 /path/to/build/ff` in a case directory does the right thing,
+and scripts that start `build/channel` or `build/pipe` keep working.
+
+### Channel
+
 Run from a case directory containing `dns.in`. If `Dati.cart.out` is absent and
 `time_from_restart = false`, the code generates a parabolic initial mean profile plus
 small random perturbations.
 
 ```bash
-mpirun -np 4 /path/to/build/channel
+mpirun -np 4 /path/to/build/ff
 ```
 
 For example:
@@ -201,14 +217,14 @@ For example:
 mkdir -p runs/kmm1987
 cp examples/channel/kmm1987/dns.in runs/kmm1987/
 cd runs/kmm1987
-mpirun -np 4 /path/to/build/channel
+mpirun -np 4 /path/to/build/ff
 ```
 
 The code writes output in the current working directory.
 
 ## Pipe Flow
 
-The `pipe` executable solves the flow in a circular pipe of radius 1 with
+The pipe (`ff` with `cyl.in`) solves the flow in a circular pipe of radius 1 with
 dns-pipe's discretisation: Fourier in the axial (`x`) and azimuthal (`z`, integer
 wavenumber `m`) directions, three-point compact finite differences in the radius
 (`y`), and `p`, `u`, `v`, `w` solved together as 4x4 block-tridiagonal lines.
@@ -224,7 +240,7 @@ mkdir -p runs/pipe180
 cp examples/pipe/retau180.in runs/pipe180/cyl.in
 python3 tools/pipe/initfield.py runs/pipe180/cyl.in runs/pipe180/init.dat --amp 0.05 --noise 1e-4
 cd runs/pipe180
-CHANNEL_NPY=4 mpirun -np 4 /path/to/build/pipe
+CHANNEL_NPY=4 mpirun -np 4 /path/to/build/ff
 ```
 
 Units: radius 1, `Re` = 1/nu, `meanflowx` = int u r dr = U_b/2, so `Re = 5300`

@@ -324,7 +324,7 @@ add_channel_mpi_test(
 add_test(NAME seeded_start_field
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_SOURCE_DIR}/tests/channel/check_seeded_start.py
-        $<TARGET_FILE:channel>
+        $<TARGET_FILE_DIR:ff>/channel
         ${MPIEXEC_EXECUTABLE}
 )
 set_tests_properties(seeded_start_field PROPERTIES PROCESSORS 2)
@@ -336,7 +336,7 @@ set_tests_properties(seeded_start_field PROPERTIES PROCESSORS 2)
 add_test(NAME scalar_isoflux_balance
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_SOURCE_DIR}/tests/channel/check_scalar_isoflux.py
-        $<TARGET_FILE:channel>
+        $<TARGET_FILE_DIR:ff>/channel
         ${MPIEXEC_EXECUTABLE}
 )
 set_tests_properties(scalar_isoflux_balance PROPERTIES PROCESSORS 1)
@@ -347,7 +347,7 @@ set_tests_properties(scalar_isoflux_balance PROPERTIES PROCESSORS 1)
 add_test(NAME buoyancy_laminar
     COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_SOURCE_DIR}/tests/channel/check_buoyancy_laminar.py
-        $<TARGET_FILE:channel>
+        $<TARGET_FILE_DIR:ff>/channel
         ${MPIEXEC_EXECUTABLE}
 )
 set_tests_properties(buoyancy_laminar PROPERTIES PROCESSORS 1)
