@@ -2,7 +2,7 @@
 
 Everything in the rest of `src/` is machinery: transforms, transposes,
 wall-normal solvers, I/O. This directory is the problem being solved. If you
-are adapting `channel` to a different flow, these are the files, and for most
+are adapting Fast&Fourier (F&F) to a different flow, these are the files, and for most
 changes there is exactly one.
 
 | I want to change… | Edit |
