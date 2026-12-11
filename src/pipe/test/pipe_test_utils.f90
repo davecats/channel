@@ -5,8 +5,8 @@
 module pipe_test_utils
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_setup
   use pipe_io
@@ -122,7 +122,7 @@ contains
     nz0 = 0; nzN = nzd - 1; nzB = nzd
     has_terminal = .true.; has_average = .true.
     fft_transpose_is_local = .true.; overlapping = .false.
-    ! the device copies of channel_grid's declare-target scalars, as init_MPI updates them
+    ! the device copies of ff_grid's declare-target scalars, as init_MPI updates them
     !$omp target update to(npy_grid, npxz, ipy, ipxz, nx0, nxN, nxB, nz0, nzN, nzB, ny0, nyN)
     call pipe_set_ownership()
     if (allocated(V)) deallocate (V)

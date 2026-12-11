@@ -3,7 +3,7 @@
 module mpi_autotune
   use, intrinsic :: iso_c_binding
   use, intrinsic :: ieee_arithmetic
-  use channel_grid, only: nxB, nzB, ny0, nyN
+  use ff_grid, only: nxB, nzB, ny0, nyN
   use mpi_transpose, only: y_split_first, init_MPI, free_MPI, fft_transpose_is_local, repack_zTOx_local, pack_zTOx, alltoall, &
                            unpack_zTOx, repack_xTOz_local, pack_xTOz, unpack_xTOz, sendbuf, recvbuf, sendbuf_t, recvbuf_t
 #ifdef HAVE_CUDA

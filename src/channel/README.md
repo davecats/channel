@@ -34,7 +34,7 @@ for most changes there is exactly one.
 | make a scalar active (Boussinesq buoyancy, gravity along x) | nothing here — `[scalars] ri`; the terms are `rhs_buoyancy_real` in `physics/channel_equations.fypp` |
 | half channel | neither — a CMake option, see below |
 
-`src/common/numerics/channel_state.f90` is the run state itself (fields,
+`src/common/numerics/ff_state.f90` is the run state itself (fields,
 physical parameters, clock), shared with the pipe. You read it constantly; you
 rarely change it.
 
@@ -90,8 +90,8 @@ build failure or a dead kernel rather than a warning.
 
 2. **A module that declares `declare target` variables must not `use` anything.**
    `nvfortran` fails to resolve such variables inside downstream target regions
-   when the declaring module also has `use` statements. `channel_state.f90`,
-   `channel_grid.f90` and `stencil_coefficients.f90` are use-free for this
+   when the declaring module also has `use` statements. `ff_state.f90`,
+   `ff_grid.f90` and `stencil_coefficients.f90` are use-free for this
    reason (the first two are in `src/common/numerics`). If you add state, add
    it to one of those, not to a module that
    computes something.

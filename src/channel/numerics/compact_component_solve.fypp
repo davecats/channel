@@ -17,7 +17,7 @@
 ! What differs between them is only *what gets assembled*, which arrives as two
 ! callbacks and a context.  So this module knows the grid, the compact stencils
 ! and the wall-normal solvers -- and deliberately knows nothing about viscosity,
-! the velocity field or the equations.  It does not `use` channel_state, and it
+! the velocity field or the equations.  It does not `use` ff_state, and it
 ! should stay that way: if something here needs a physical parameter, it has
 ! been given the wrong job.
 !
@@ -26,7 +26,7 @@
 module compact_component_solve
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
+  use ff_grid
   use stencil_coefficients
   use roctx, only: roctxPush, roctxPop
   use y_schur_solver, only: YS_SCHUR_EXCHANGE_ALLGATHER, YS_SCHUR_EXCHANGE_ALLTOALL, &

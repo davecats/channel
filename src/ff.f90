@@ -22,7 +22,7 @@
 #include "build_options.h"
 
 program ff
-  use driver, only: initialize, timeloop, finalize
+  use channel_driver, only: initialize, timeloop, finalize
 #ifdef FF_WITH_PIPE
   use pipe_driver, only: pipe_initialize, pipe_timeloop, pipe_finalize
 #endif

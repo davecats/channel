@@ -1,8 +1,8 @@
 #include "build_options.h"
 
-! The pipe's own grid quantities, beyond what channel_grid already holds.
+! The pipe's own grid quantities, beyond what ff_grid already holds.
 !
-! The pipe reuses channel_grid's vocabulary with a cylindrical meaning:
+! The pipe reuses ff_grid's vocabulary with a cylindrical meaning:
 !   x  axial (Fourier, alfa0 = alpha0, modes ix = 0..nx),
 !   z  azimuthal (Fourier, integer wavenumber m = iz = -nz..nz, beta0 = 1),
 !   y  radial: y(0) = 0 is the axis, y(ny) = 1 the wall; a = htcoef.
@@ -14,7 +14,7 @@
 ! resolution is truncated towards the axis.  Row iy0(m) carries the axis
 ! closure (dc), the equations start at iy0(m) + 1.
 !
-! Declarations only and no `use` (see channel_state).  The arrays the kernels
+! Declarations only and no `use` (see ff_state).  The arrays the kernels
 ! read are put on the device by pipe_rhs_init (enter data), as channel does
 ! with its own allocatable tables.
 module pipe_grid
@@ -51,7 +51,7 @@ module pipe_grid
   logical, save :: axis_limit = .false.
   real(C_DOUBLE), save :: axq(2) = 0.0d0
 
-  ! The rows this rank owns in y: py_lo..py_hi (channel_grid's ny0..nyN, plus
+  ! The rows this rank owns in y: py_lo..py_hi (ff_grid's ny0..nyN, plus
   ! the axis row 0 on the first y rank; the wall row ny belongs to the last y
   ! rank as a known boundary value).  Set by pipe_set_ownership.
   integer(C_INT), save :: py_lo = 0, py_hi = -1

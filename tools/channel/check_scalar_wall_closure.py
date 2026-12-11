@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Solvability of the scalar wall-normal system under Neumann rows at both walls.
 
-Rebuilds the compact stencils of `case_setup.fypp:setup_derivatives` on a given
+Rebuilds the compact stencils of `channel_setup.fypp:setup_derivatives` on a given
 mesh, assembles the per-substep scalar system exactly as
 `assemble_compact_helmholtz_system` plus the four closure rows of
 `channel_bcs.f90` do, and reports:

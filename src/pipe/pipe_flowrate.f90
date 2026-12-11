@@ -11,8 +11,8 @@
 module pipe_flowrate
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_linsolve, only: ucorrA, ucorrAbc, ucorr_row0, ucorr_top, NV, PU, ldiv_step1, ldiv_step2
   use banded_lu, only: LUdecomp, operator(.bs.)

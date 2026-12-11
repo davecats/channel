@@ -121,7 +121,7 @@ mistaken for the isoflux condition.
 `phinp1bc = d04n` under `phiNeumann` is a bug, and it is fatal rather than
 inaccurate.
 
-`d04n` is set in `case_setup.fypp:324` as `d04n = 0; d04n(1) = 1` — a *value*
+`d04n` is set in `channel_setup.fypp:324` as `d04n = 0; d04n(1) = 1` — a *value*
 row at node `ny`, with a **zero coefficient on the ghost node `ny+1`** (band
 index `+2`). But every consumer of the upper ghost row divides by that entry:
 
@@ -357,8 +357,8 @@ Changes, all small and confined:
 
 | file | change |
 |---|---|
-| `channel_state.f90` | `phi0bc`/`phi0m1bc`/`phinbc`/`phinp1bc` become allocatable rank-2 `(-2:2, nPhi)`; add `t0s(:)`, `tNs(:)`, `phi_bc_kind(:)`. Keep the module `use`-free (the nvfortran constraint). |
-| `case_setup.fypp` | parse `[scalars] bc`, `t0`, `tn` as vectors via the existing `require_real_vector` / a new `require_string_vector`; default to `dirichlet` and broadcast a scalar `t0`/`tn` for backward compatibility. Map `t0s`/`tNs` to the device the way `pra` is (`target enter data map(to:)`). |
+| `ff_state.f90` | `phi0bc`/`phi0m1bc`/`phinbc`/`phinp1bc` become allocatable rank-2 `(-2:2, nPhi)`; add `t0s(:)`, `tNs(:)`, `phi_bc_kind(:)`. Keep the module `use`-free (the nvfortran constraint). |
+| `channel_setup.fypp` | parse `[scalars] bc`, `t0`, `tn` as vectors via the existing `require_real_vector` / a new `require_string_vector`; default to `dirichlet` and broadcast a scalar `t0`/`tn` for backward compatibility. Map `t0s`/`tNs` to the device the way `pra` is (`target enter data map(to:)`). |
 | `channel_bcs.f90` | `setup_boundary_conditions`: loop `iPhi`, fill Dirichlet or Neumann rows per scalar (with the Stage 0 fix). `apply_wall_values`: `bc0(0,0,5+iPhi) = t0s(iPhi)`, `bcn(...) = tNs(iPhi)`. |
 | `channel_equations.fypp` | `linsolve_scalar` and its `solve_mean_correction_line` call index the rows with `iPhi`. |
 | `CMakeLists.txt` | keep `CHANNEL_PHI_NEUMANN` as a deprecated alias that sets the default kind, or retire it. |

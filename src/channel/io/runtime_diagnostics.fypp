@@ -10,8 +10,8 @@
 module runtime_diagnostics
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use stencil_coefficients
   use mpi_transpose
   use restart_io, only: restart_write

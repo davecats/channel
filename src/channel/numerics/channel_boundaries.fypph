@@ -27,7 +27,7 @@
 #!  shared() lists be written once; a callback that skips either macro fails
 #!  to compile rather than silently misbehaving.
 #!
-#!  In scope at every call site: nz (from channel_grid), and ctx.
+#!  In scope at every call site: nz (from ff_grid), and ctx.
 #! ===========================================================================
 
 #! Local views of the assembled system, plus the loop and guard variables the

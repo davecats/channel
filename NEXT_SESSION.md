@@ -8,7 +8,7 @@
 > **Note (Aug 4 2026): the source tree was reorganised after most of this file
 > was written.** `src/core/` no longer exists; sources now live under
 > `src/channel/physics/`, `src/numerics/`, `src/channel/io/`, `src/channel/run/` and `src/common/util/`, and
-> several modules were renamed (`dnsdata` -> `case_setup`, `compact_stencils`
+> several modules were renamed (`dnsdata` -> `channel_setup`, `compact_stencils`
 > -> `stencil_coefficients`, `channel_stencils.fypph` -> `stencil_macros.fypph`,
 > `statistics` -> `runtime_diagnostics`, `rbmat` -> `banded_lu`, `header.h` ->
 > `build_options.h`, `solve_compact_component_current_layout` ->
@@ -68,7 +68,7 @@ Thirteen code commits, each independently verified against the full gate.
   alone because its copy sits inside the loop it is timing.
 - **The single-field xz round trip is shared.**
   `spectral_field_to_real_x` / `real_x_to_spectral_field` are one copy in
-  `channel_transforms`; the profiler label is an argument. The x-padding zero
+  `ff_transforms`; the profiler label is an argument. The x-padding zero
   turned out to be a third copy of `zero_vvdx_hft` and now calls it. The
   `VVdx`/`VVdz` obstacle an older handoff warned about was **stale** -- one
   `grep` retired the whole complication.

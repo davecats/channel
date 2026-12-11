@@ -5,7 +5,7 @@
 MODULE pressure_output
 
   USE, intrinsic :: iso_c_binding
-  USE case_setup, ONLY: V, der, k2, ialfa, ibeta, d140, d240, d24n, ni, alfa0, beta0, factor, &
+  USE channel_setup, ONLY: V, der, k2, ialfa, ibeta, d140, d240, d24n, ni, alfa0, beta0, factor, &
                      ny, nz, nxd, nPhi, izd, d040, zero_bc, overlapping, solve_wall_normal_component, &
                      compact_assembly_context
   USE ffts, ONLY: VVdz
@@ -15,8 +15,8 @@ MODULE pressure_output
 #endif
   USE byte_workspace, ONLY: workspace_request, workspace_release, workspace_align_offset, &
                             workspace_layout, layout_begin, layout_bytes, layout_real_3d, layout_complex_3d
-  USE channel_grid, ONLY: ny0, nyN, nx0, nxN, nxB, nzB, nzd, npy_grid, ipy, iproc
-  USE channel_transforms, ONLY: spectral_field_to_real_x, real_x_to_spectral_field
+  USE ff_grid, ONLY: ny0, nyN, nx0, nxN, nxB, nzB, nzd, npy_grid, ipy, iproc
+  USE ff_transforms, ONLY: spectral_field_to_real_x, real_x_to_spectral_field
 
   IMPLICIT NONE
 

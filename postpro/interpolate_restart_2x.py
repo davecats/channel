@@ -33,7 +33,7 @@ import numpy as np
 
 
 def y_grid(ny, a, ymin, ymax):
-    """Node positions iy = -1 .. ny+1, matching case_setup.fypp:178."""
+    """Node positions iy = -1 .. ny+1, matching channel_setup.fypp:178."""
     iy = np.arange(-1, ny + 2, dtype=float)
     return ymin + 0.5 * (ymax - ymin) * (np.tanh(a * (2.0 * iy / ny - 1.0)) / np.tanh(a) + 1.0)
 

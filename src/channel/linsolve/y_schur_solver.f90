@@ -4,7 +4,7 @@ module y_schur_solver
 
   use, intrinsic :: iso_c_binding
   use roctx, only: roctxPush, roctxPop
-  use channel_grid, only: ipy
+  use ff_grid, only: ipy
   use mpi_transpose, only: MPI_COMM_Y, ensure_ycomm_buffers, ycomm_sendbuf, ycomm_recvbuf
   use y_pipeline_nccl, only: channel_comm_alltoall_complex, channel_comm_allgather_complex, &
                              channel_comm_context_reset

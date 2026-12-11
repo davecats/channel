@@ -4,7 +4,7 @@
 ! products and the right-hand side of the implicit solve, a port of buildrhs
 ! and convolutions of dns-pipe's primcylsync.cpl.
 !
-! The round trip is channel_transforms' (transposes, x transforms, products of
+! The round trip is ff_transforms' (transposes, x transforms, products of
 ! spectral_products, overlap), with the z steps replaced through its hooks:
 ! dns-pipe transforms radius iy in the azimuthal direction with nzdy(iy) points
 ! (3 times the largest mode present there, rounded up to 2^k or 3*2^k), so
@@ -24,7 +24,7 @@
 ! (10, 45, 0):  prhs = D0V + deltat (a impl + b expl - pold)/60,  pold = c expl.
 !
 ! The CFL number is sampled in the first substep of every step, as dns-pipe
-! does, into channel_state's cfl (the maximum since outstats last read it).
+! does, into ff_state's cfl (the maximum since outstats last read it).
 !
 ! Device: the assembly, the stash of the products, the right-hand side and the
 ! CFL number are target kernels; the azimuthal transforms are FFTW plans on
@@ -37,18 +37,18 @@ module pipe_rhs
 
   use, intrinsic :: iso_c_binding
 #if defined(HAVE_CUDA)
-  ! First, before anything that brings channel_grid's y: nvfortran 25.9 then
+  ! First, before anything that brings ff_grid's y: nvfortran 25.9 then
   ! rejects every default(none) kernel that names y ("y must appear in a SHARED
   ! or PRIVATE clause") once cudafor is seen after y -- here through
   ! spectral_products and ffts.  COMPATIBILITY.md, section 3.
   use cudafor, only: cudaDeviceSynchronize
 #endif
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_fields
   use spectral_products, only: rhs_stash, spectral_products_allocate
-  use channel_transforms, only: transform_to_physical, transform_back_and_build_rhs
+  use ff_transforms, only: transform_to_physical, transform_back_and_build_rhs
   use ffts
   use fft_kinds, only: fk
   use env_options, only: env_flag, env_text

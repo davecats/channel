@@ -15,8 +15,8 @@
 module pipe_io
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_setup, only: normalize_deck, deck_value
 

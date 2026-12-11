@@ -15,26 +15,26 @@
 ! map them to the device, build the compact derivative coefficients, and wrap
 ! the restart reader and writer with the run state their header carries.
 !
-! This module was called `dnsdata` and did own the data; the declarations moved
-! out to channel_grid, channel_state and stencil_coefficients, and what is left
+! This module was called `dnsdata`, then `case_setup` (until Dec 2026), and did own the data; the declarations moved
+! out to ff_grid, ff_state and stencil_coefficients, and what is left
 ! is the setup.  It still `use`s all of them without an ONLY list, so `use
-! case_setup` continues to bring the whole vocabulary into scope -- which is
+! channel_setup` continues to bring the whole vocabulary into scope -- which is
 ! what the tests and the post-processing executables rely on.
 !
 ! Array layouts are documented where the arrays are declared: the fields and
-! boundary planes in channel_state, der and the wall rows in
-! stencil_coefficients, the mesh and wavenumbers in channel_grid.
+! boundary planes in ff_state, der and the wall rows in
+! stencil_coefficients, the mesh and wavenumbers in ff_grid.
 
 #include "build_options.h"
 
-MODULE case_setup
+MODULE channel_setup
 
   USE, intrinsic :: iso_c_binding
   USE config
   USE env_options, only: env_flag, lowercase
   USE banded_lu
-  USE channel_grid
-  USE channel_state
+  USE ff_grid
+  USE ff_state
   USE stencil_coefficients
   USE channel_equations
   USE channel_bcs
@@ -52,10 +52,10 @@ MODULE case_setup
   !Simulation parameters
   real(C_DOUBLE) :: PI = 3.1415926535897932384626433832795028841971
   ! nx, ny, nz, nxd, nzd, nPhi, alfa0, beta0, ymin, ymax, a and the derived
-  ! grid arrays are declared in channel_grid; read_dnsin and init_memory below
+  ! grid arrays are declared in ff_grid; read_dnsin and init_memory below
   ! fill them in.
   ! The run state -- fields, boundary planes, physical parameters and clock --
-  ! is declared in channel_state; read_dnsin and init_memory below fill it in.
+  ! is declared in ff_state; read_dnsin and init_memory below fill it in.
   !Boundary conditions
   !Restart file
   character(len=40) :: fname
@@ -420,4 +420,4 @@ CONTAINS
 
   !--------------------------------------------------------------!
 
-END MODULE case_setup
+END MODULE channel_setup

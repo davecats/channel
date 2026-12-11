@@ -11,8 +11,8 @@
 module pipe_setup
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use banded_lu, only: LUdecomp, operator(.bs.)
   use env_options, only: env_text
@@ -24,7 +24,7 @@ module pipe_setup
             pipe_transform_sizes, pipe_setup_derivatives, pipe_set_rinv, pipe_set_ownership, &
             pipe_ysplit_rows
 
-  ! What the deck says beyond the names channel_state already has
+  ! What the deck says beyond the names ff_state already has
   ! (ni, meanpx, meanflowx, deltat, cflmax, t_max, dt_field, time_from_restart).
   type :: pipe_deck
     character(len=:), allocatable :: restart_file
@@ -91,7 +91,7 @@ contains
     v = text(i:j - 1)
   end function deck_value
 
-  ! Reads cyl.in into channel_grid / channel_state / pipe_grid.
+  ! Reads cyl.in into ff_grid / ff_state / pipe_grid.
   subroutine read_cyl_in(filename, deck)
     character(len=*), intent(in) :: filename
     type(pipe_deck), intent(out) :: deck

@@ -217,7 +217,7 @@ ${body.rstrip()}$
 module y_line_solvers
 
   use, intrinsic :: iso_c_binding
-  use channel_grid, only: ny0, nyN, nx0, nxN, nxB, npy_grid, ipy, iproc, k2
+  use ff_grid, only: ny0, nyN, nx0, nxN, nxB, npy_grid, ipy, iproc, k2
   ! ycomm_* and ensure_ycomm_buffers exist in every build; only MPI_COMM_Y is
   ! MPI-specific.  This use must stay outside the #ifdef below: with it inside,
   ! nvfortran rejects ycomm_sendbuf/ycomm_recvbuf in the shared() clauses of the
@@ -1595,7 +1595,7 @@ $:interleaved_penta_solver('ys_solve_batch_pentadiagonal', 'ys_batch_ds', 'ys_ba
   ! read from the band arrays.
   subroutine ys_solve_penta_paired(n, batch_count, label)
     use stencil_coefficients, only: der
-    use channel_state, only: ni
+    use ff_state, only: ni
     implicit none
     integer(C_INT), intent(in) :: n, batch_count
     character(*), intent(in) :: label
@@ -2684,7 +2684,7 @@ $:interleaved_penta_solver('ys_solve_batch_pentadiagonal', 'ys_batch_ds', 'ys_ba
 #:set JJ = ['2', '1', '0', '-1', '-2'] if mir else ['-2', '-1', '0', '1', '2']
   subroutine ys_pipelined_forward_fused${sfx}$(first_line, line_count, active_n, has_left, has_right, offset)
     use stencil_coefficients, only: der
-    use channel_state, only: ni
+    use ff_state, only: ni
     implicit none
     integer(C_INT), intent(in) :: first_line, line_count, active_n, offset
     logical, intent(in) :: has_left, has_right

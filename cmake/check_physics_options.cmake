@@ -1,7 +1,7 @@
 # Syntax-checks the code guarded by the physics options.
 #
 # CHANNEL_HALF_CHANNEL selects cpp-guarded branches in channel_bcs and
-# case_setup.  Nothing in the default build compiles those branches, so a
+# channel_setup.  Nothing in the default build compiles those branches, so a
 # rename or a removal elsewhere could break them silently and stay broken for a
 # long time -- which is exactly what happened to the bodyforce option before it
 # was deleted, and to the Neumann scalar rows before they became a deck setting.
@@ -22,7 +22,7 @@ separate_arguments(flags NATIVE_COMMAND "${FFLAGS}")
 
 set(sources
     "${SRC_DIR}/channel/physics/channel_bcs.f90"
-    "${BUILD_DIR}/generated/case_setup.f90")
+    "${BUILD_DIR}/generated/channel_setup.f90")
 
 foreach(source IN LISTS sources)
     if(NOT EXISTS "${source}")

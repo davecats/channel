@@ -6,8 +6,8 @@
 ! Argument: tests/pipe/data.
 program test_pipe_flowrate
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_io
   use pipe_fields

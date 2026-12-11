@@ -13,7 +13,7 @@
 ! and the m1 and np1 suffixes mark the ghost rows outside the lower and upper
 ! wall.
 !
-! Declarations only, and no `use` of any other module -- see channel_state for
+! Declarations only, and no `use` of any other module -- see ff_state for
 ! why that is load-bearing rather than stylistic.  setup_derivatives, which
 ! computes these and needs banded_lu, lives with its caller instead.
 module stencil_coefficients
