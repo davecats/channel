@@ -1,11 +1,19 @@
-# channel
+# Fast&Fourier (F&F)
 
 <img align="left" src=".cover_title.png" width="400"> <br/><br/><br/><br/><br/><br/><br/><br/><br/><br/><br/>
 
-`channel` is a Cartesian channel-flow DNS code for incompressible
-Navier-Stokes equations. It uses Fourier expansions in the periodic streamwise and
-spanwise directions, compact wall-normal operators, MPI decomposition in the
-wall-parallel and wall-normal directions, and optional GPU acceleration.
+Fast&Fourier (F&F) is a DNS code for the incompressible Navier-Stokes
+equations in two wall-bounded geometries:
+
+- **plane channel** (the `channel` executable): Fourier expansions in the
+  periodic streamwise and spanwise directions, compact wall-normal operators;
+- **circular pipe** (the `pipe` executable): a port of dns-pipe (Luchini &
+  Quadrio) with Fourier expansions in the axial and azimuthal directions and
+  three-point compact finite differences in the radius; see
+  [Pipe Flow](#pipe-flow).
+
+Both share MPI decomposition in the wall-parallel and wall-normal directions,
+the transposes, the FFT backends and optional GPU acceleration on NVIDIA and AMD.
 
 <img align="left" src=".cover_pic.png">
 <p>
@@ -18,6 +26,7 @@ at a friction Reynolds number of Re_tau = 500<br/>
 
 ## Current Features
 
+- Plane channel flow (`channel`) and pipe flow (`pipe`) on the same machinery.
 - CPU builds with GNU or Intel-like Fortran compilers, MPI, and FFTW.
 - GPU builds for NVIDIA/NVHPC with cuFFT, cuSPARSE, CUDA runtime, and optional NCCL.
 - GPU builds for AMD/Cray or LLVM Flang with hipfort, hipFFT, hipSPARSE, and optional RCCL.
@@ -38,7 +47,9 @@ normal case never needs to touch. See
 which change.
 
 ```text
-src/channel.f90              Main DNS executable
+src/channel.f90              Channel-flow DNS executable (`channel`)
+src/pipe/                    Pipe-flow DNS executable (`pipe`): grid, right-hand
+                             side, coupled radial solve, I/O, and its tests
 src/physics/                 The equations, their operators, the boundary
                              conditions and the run state -- what you edit
 src/numerics/                Discretisation: grid, compact stencils, transforms,
@@ -57,8 +68,11 @@ src/post/                    post_pressure and post_convvelo executables
 src/test/                    Fortran test programs
 cmake/                       CMake helper modules and CTest definitions
 tests/                       Regression input and reference data
-examples/                    Example dns.in input decks
+examples/                    Example dns.in input decks; examples/pipe holds
+                             the pipe decks
 postpro/                     Python post-processing utilities
+tools/                       Hunter build/job scripts and Python helpers;
+                             tools/pipe holds the pipe's Python tools
 ```
 
 Two file extensions are used beyond `.f90`: `.fypp` is a source expanded by
@@ -133,6 +147,21 @@ cmake --build build-amd -j
 For LLVM Flang, the current CMake path is configured for AMD offload and uses
 `gfx942` in the compiler flags. Adjust `CMakeLists.txt` if your target GPU differs.
 
+### The Pipe Target
+
+`pipe` is built by default with GNU Fortran (CPU) and nvfortran (NVIDIA GPU);
+with the other compilers, add `-DCHANNEL_BUILD_PIPE=ON` to the configure line
+above, e.g. `tools/build_hunter_amd.sh -DCHANNEL_BUILD_PIPE=ON`:
+
+```bash
+cmake -S . -B build -DCHANNEL_BUILD_PIPE=ON ...   # compiler options as above
+cmake --build build --target pipe -j
+```
+
+It runs on the FFTW (CPU), CUDA (NVIDIA) and HIP (AMD, tested with LLVM Flang)
+backends. `ctest -R pipe` runs its tests, which compare against dns-pipe's
+reference data (`tests/pipe`).
+
 ### Physics Options
 
 One choice about the problem is made at build time rather than in `dns.in`,
@@ -171,6 +200,39 @@ mpirun -np 4 /path/to/build/channel
 ```
 
 The code writes output in the current working directory.
+
+## Pipe Flow
+
+The `pipe` executable solves the flow in a circular pipe of radius 1 with
+dns-pipe's discretisation: Fourier in the axial (`x`) and azimuthal (`z`, integer
+wavenumber `m`) directions, three-point compact finite differences in the radius
+(`y`), and `p`, `u`, `v`, `w` solved together as 4x4 block-tridiagonal lines.
+Azimuthal modes are truncated towards the axis. It reuses F&F's transposes,
+FFTs, MPI decomposition and GPU kernels, so it runs on CPUs and on NVIDIA and
+AMD GPUs.
+
+A run directory needs `cyl.in` (one of the decks in `examples/pipe`, renamed) and
+the start field named by its `restart_file`:
+
+```bash
+mkdir -p runs/pipe180
+cp examples/pipe/retau180.in runs/pipe180/cyl.in
+python3 tools/pipe/initfield.py runs/pipe180/cyl.in runs/pipe180/init.dat --amp 0.05 --noise 1e-4
+cd runs/pipe180
+CHANNEL_NPY=4 mpirun -np 4 /path/to/build/pipe
+```
+
+Units: radius 1, `Re` = 1/nu, `meanflowx` = int u r dr = U_b/2, so `Re = 5300`
+with `meanflowx = 0.25` is a bulk Reynolds number U_b D/nu = 5300 (Re_tau 180).
+Output: `Runtime.dat`, one line per step (time, wall shear, centreline velocity,
+flow rate, fluctuation energy, CFL*deltat, deltat), and `vfield<n>.dat` every
+`dt_field`, in dns-pipe's field format.
+
+The `retau180.in` deck reproduces the El Khoury et al. (2013) Re_tau 180 pipe
+statistics. [`examples/pipe/README.md`](examples/pipe/README.md) describes the
+decks, the `CHANNEL_PIPE_*` environment variables and the Python tools in
+`tools/pipe` (start fields, interpolation, statistics, comparison with reference
+data).
 
 ## Input File
 
@@ -429,9 +491,12 @@ Two paper-inspired input decks are included:
 - `examples/mfu_jm1991/dns.in`: minimal-flow-unit case based on
   Jimenez & Moin (1991), using `Re = 3000`, `Lx = pi`, and `Lz = 0.30*pi`.
 
-These examples reproduce the intended physical boxes and forcing style, not the
+`examples/pipe/` holds the pipe decks (`cyl.in` format), from small benchmark
+cases to Re_tau 180 and 550; see [`examples/pipe/README.md`](examples/pipe/README.md).
+
+The channel examples reproduce the intended physical boxes and forcing style, not the
 exact numerical discretization of the papers. The papers used Chebyshev wall-normal
-expansions; this code uses compact wall-normal operators. A random start also needs
+expansions; F&F uses compact wall-normal operators. A random start also needs
 a long transient before meaningful statistics can be compared.
 
 References:
@@ -441,7 +506,8 @@ References:
 
 ## Known Limitations
 
-- Geometry is a Cartesian plane channel with periodic homogeneous directions.
+- Geometries are the plane channel and the circular pipe, both periodic in the
+  homogeneous directions.
 - No immersed-boundary or arbitrary geometry support is active in this branch.
 - Runtime input is INI-based only; old positional `dns.in` files are obsolete.
 - Restart metadata must exactly match the case file; there is no automatic restart

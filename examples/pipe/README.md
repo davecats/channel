@@ -3,12 +3,12 @@
 The `pipe` executable is a port of dns-pipe (Luchini & Quadrio, CPL) to this code base: the same
 discretisation (Fourier in the axial and azimuthal directions, three-point compact finite
 differences in r, p, u, v, w solved together as 4x4 block-tridiagonal lines, azimuthal modes
-truncated near the axis by iy0(m)), with channel's transposes, FFTs and GPU kernels. Sources in
+truncated near the axis by iy0(m)), with F&F's transposes, FFTs and GPU kernels. Sources in
 `src/pipe`; tests in `tests/pipe` (bit-for-bit against dns-pipe data, `ctest -R pipe`).
 
 ## Build and run
 
-    cmake -B build -DCHANNEL_BUILD_PIPE=ON ...     # default ON with GNU Fortran (CPU)
+    cmake -B build -DCHANNEL_BUILD_PIPE=ON ...     # default ON with GNU Fortran (CPU) and nvfortran (NVIDIA)
     cmake --build build --target pipe
 
 The run directory needs `cyl.in` (one of the decks here, renamed) and the start field named by
@@ -44,7 +44,7 @@ Re_tau 180 (`retau180.in`, averaged over t = 800..1800 = 34 R/u_tau): Re_tau 180
 | `CHANNEL_NPY` | ranks in r (the others split x and z) |
 | `CHANNEL_PIPE_YSPLIT` | rows per r rank: `cost[:f]` (default, f = 0.58: solve cost by lines per row, rhs uniform), `uniform`, `fft`, or a list of first rows |
 | `CHANNEL_PIPE_AXIS` | `limit` (default): row 1 uses the r -> 0 limits of the viscous 1/r terms (second order at the axis); `ref`: dns-pipe's rows (first order there; the tests use it) |
-| `CHANNEL_PIPE_CFL` | `ref` (default, dns-pipe): maxima of \|u\|/dx, \|v\|/dr, \|w\|/(r dtheta) per radius taken separately and added; `point`: added at each point, as channel. `point` with `cflmax=1.0` gives ~1.5x larger steps and ran stably at Re_tau 180 |
+| `CHANNEL_PIPE_CFL` | `ref` (default, dns-pipe): maxima of \|u\|/dx, \|v\|/dr, \|w\|/(r dtheta) per radius taken separately and added; `point`: added at each point, as F&F's channel solver does. `point` with `cflmax=1.0` gives ~1.5x larger steps and ran stably at Re_tau 180 |
 | `CHANNEL_PIPE_CFL_DIAG=1` | print the CFL terms of the limiting rows (every 200 steps) |
 | `CHANNEL_PIPE_TIMING=1` | mean wall time per step of each stage at the end |
 | `CHANNEL_PIPE_SOLVE_BATCHES`, `CHANNEL_PIPE_SOLVE_TIMING=1` | batches of the pipelined r solve; its timing |
