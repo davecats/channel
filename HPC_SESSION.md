@@ -2,7 +2,7 @@
 
 Copy the block at the end as the opening message of the cluster session.
 
-Branch: **`main_GPU`**, called `main` since Dec 11 2026 (`git@github.com:davecats/channel.git`), at `385552e`.
+Branch: **`main_GPU`**, called `main` since Dec 11 2026 (`git@github.com:davecats/fastandfourier.git`, formerly `davecats/channel`), at `385552e`.
 Read this file, then `src/channel/README.md`, then `NEXT_SESSION.md` (whose
 "Do this first" is a *different*, still-open subject — the pack kernels).
 
