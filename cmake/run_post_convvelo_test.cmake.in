@@ -1,12 +1,12 @@
 set(case_dir "@CMAKE_CURRENT_BINARY_DIR@/post_convvelo_case")
 file(REMOVE_RECURSE "${case_dir}")
 file(MAKE_DIRECTORY "${case_dir}")
-file(COPY "@CMAKE_SOURCE_DIR@/tests/convvelo/dns_runtime.in" DESTINATION "${case_dir}")
+file(COPY "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/dns_runtime.in" DESTINATION "${case_dir}")
 file(RENAME "${case_dir}/dns_runtime.in" "${case_dir}/dns.in")
 file(COPY
-     "@CMAKE_SOURCE_DIR@/tests/convvelo/Dati.cart.39.out"
-     "@CMAKE_SOURCE_DIR@/tests/convvelo/Dati.cart.40.out"
-     "@CMAKE_SOURCE_DIR@/tests/convvelo/Dati.cart.41.out"
+     "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/Dati.cart.39.out"
+     "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/Dati.cart.40.out"
+     "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/Dati.cart.41.out"
      DESTINATION "${case_dir}")
 
 execute_process(
@@ -21,7 +21,7 @@ endif()
 execute_process(
   COMMAND ${CMAKE_COMMAND} -E compare_files
           "${case_dir}/convvelo.bin.fields"
-          "@CMAKE_SOURCE_DIR@/tests/convvelo/raw_statistics.bin.fields"
+          "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/raw_statistics.bin.fields"
   WORKING_DIRECTORY "@CMAKE_SOURCE_DIR@"
   RESULT_VARIABLE compare_layout_status
 )

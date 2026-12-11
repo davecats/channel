@@ -87,7 +87,7 @@ dkms.conf
 
 build*/
 .venv/
-!tests/data/*.out
+!tests/channel/data/*.out
 Runtimedata*
 x1000*
 .rocprofv3/
@@ -101,16 +101,16 @@ x1001*
 fri*
 *-cpl.sh
 
-!tests/poisson/Dati.cart.35.out
-tests/convvelo/*.bin
-!tests/convvelo/*.bin
-!tests/convvelo/*.bin.fields
-tests/convvelo/*.in
+!tests/channel/poisson/Dati.cart.35.out
+tests/channel/convvelo/*.bin
+!tests/channel/convvelo/*.bin
+!tests/channel/convvelo/*.bin.fields
+tests/channel/convvelo/*.in
 **/*.zarr
-tests/convvel/*.fld
+tests/channel/convvel/*.fld
 *.bin
 *.bin.fields
-!tests/convvelo/Dati.cart.*.out
+!tests/channel/convvelo/Dati.cart.*.out
 scripts/
 plain_runs_*
 nsys_runs_*

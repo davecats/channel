@@ -212,8 +212,8 @@ production size never takes the branch that breaks.
 1. NVIDIA: build with nvfortran (`-gpu=cc80` or `cc90`), `grep "Accelerator
    restriction"` on the log must be empty, and run at least one step on 1 and
    on 2 nodes, `CHANNEL_COMM=nccl` and `mpi`.
-2. AMD: build with **both** CCE (`tools/build_hunter_cray.sh`) and amdflang
-   (`tools/build_hunter_amd.sh`) when a `_CRAYFTN` branch or a kernel with
+2. AMD: build with **both** CCE (`tools/hunter/build_hunter_cray.sh`) and amdflang
+   (`tools/hunter/build_hunter_amd.sh`) when a `_CRAYFTN` branch or a kernel with
    `default(none)` changed; run on Hunter.
 3. CPU: gfortran build and the **full** `ctest` (with `--timeout 300`: the
    odd-rank tests `*_npy3*` are the ones that catch uneven-split bugs and

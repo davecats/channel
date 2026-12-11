@@ -11,8 +11,8 @@ execute_process(
           CHANNEL_DISABLE_RESTART_WRITE=1
           @MPIEXEC_EXECUTABLE@ @MPIEXEC_NUMPROC_FLAG@ @CONVVELO_MPI_IO_NPROCS@ @MPIEXEC_PREFLAGS@
           @TEST_CONVVELO_MPI_IO_EXE@
-          "@CMAKE_SOURCE_DIR@/tests/convvelo/dns.in"
-          "@CMAKE_SOURCE_DIR@/tests/convvelo/Dati.cart.out"
+          "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/dns.in"
+          "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/Dati.cart.out"
           @MPIEXEC_POSTFLAGS@
   WORKING_DIRECTORY "${case_dir}"
   RESULT_VARIABLE mpi_status
@@ -23,7 +23,7 @@ endif()
 
 execute_process(
   COMMAND "@Python3_EXECUTABLE@"
-          "@CMAKE_SOURCE_DIR@/tests/convvelo/verify_synthetic_raw.py"
+          "@CMAKE_SOURCE_DIR@/tests/channel/convvelo/verify_synthetic_raw.py"
           "${case_dir}/convvelo_synthetic.bin"
           "--nx" "5"
           "--ny" "16"

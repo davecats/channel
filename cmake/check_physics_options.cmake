@@ -21,7 +21,7 @@ file(MAKE_DIRECTORY "${scratch}")
 separate_arguments(flags NATIVE_COMMAND "${FFLAGS}")
 
 set(sources
-    "${SRC_DIR}/physics/channel_bcs.f90"
+    "${SRC_DIR}/channel/physics/channel_bcs.f90"
     "${BUILD_DIR}/generated/case_setup.f90")
 
 foreach(source IN LISTS sources)
@@ -31,7 +31,7 @@ foreach(source IN LISTS sources)
     execute_process(
         COMMAND "${FC}" ${flags} -cpp -fsyntax-only
                 -Dhalfchannel
-                -I "${SRC_DIR}/util" -I "${BUILD_DIR}"
+                -I "${SRC_DIR}/common/util" -I "${BUILD_DIR}"
                 -J "${scratch}"
                 "${source}"
         RESULT_VARIABLE status
