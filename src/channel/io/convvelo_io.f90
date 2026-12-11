@@ -21,7 +21,7 @@
 module convvelo_io
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
+  use ff_grid
   use roctx, only: roctxPush, roctxPop
   use mpi_f08
 

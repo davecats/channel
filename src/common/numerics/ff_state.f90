@@ -10,9 +10,10 @@
 ! declare-target variables.  A use-free declaration module is the shape that
 ! is known to work.  Anything needing `use` belongs elsewhere.
 !
-! Everything here is filled in by case_setup (read_dnsin, init_memory) and
+! Everything here is filled in by channel_setup (read_dnsin, init_memory) and
 ! consumed by the solver, the statistics and the I/O.
-module channel_state
+! Called channel_state until Dec 2026, when the pipe started sharing it.
+module ff_state
 
   use, intrinsic :: iso_c_binding
 
@@ -111,4 +112,4 @@ module channel_state
                                        120.0d0/20.0d0, 90.0d0/20.0d0, 50.0d0/20.0d0/), &
                                      shape=(/3, 3/))
 
-end module channel_state
+end module ff_state

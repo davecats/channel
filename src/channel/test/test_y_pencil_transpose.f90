@@ -2,8 +2,8 @@
 
 program test_y_reduced_known_good_local_dst
   use, intrinsic :: iso_c_binding
-  use case_setup, only: eliminate_assembled_boundaries, nz
-  use channel_grid, only: iproc, nproc, npy_grid, npxz, ipy, ny0, nyN, nx0, nxN, nxB
+  use channel_setup, only: eliminate_assembled_boundaries, nz
+  use ff_grid, only: iproc, nproc, npy_grid, npxz, ipy, ny0, nyN, nx0, nxN, nxB
   use mpi_transpose, only: ierr, init_MPI, MPI_COMM_WORLD, MPI_Init, MPI_Comm_rank, MPI_Comm_size, MPI_Abort, &
                            MPI_Barrier, MPI_Allreduce, MPI_Finalize, MPI_DOUBLE_PRECISION, MPI_MAX
   use y_line_solvers, only: ys_prepare_assembled_workspace, ys_solve_endpoint_schur, ys_solve_pipelined_lu, &

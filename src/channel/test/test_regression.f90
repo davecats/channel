@@ -1,6 +1,6 @@
 PROGRAM regression_test
-  USE case_setup
-  USE driver
+  USE channel_setup
+  USE channel_driver
 #include "build_options.h"
   IMPLICIT NONE
 

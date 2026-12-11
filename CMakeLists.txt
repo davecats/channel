@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ChannelSolver LANGUAGES Fortran C)
+project(FastFourier LANGUAGES Fortran C)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -63,8 +63,8 @@ endfunction()
 # --------------------------------------------------------------------
 # Sources
 # --------------------------------------------------------------------
-set(CHANNEL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
-set(CHANNEL_NCCL_P2P_SOURCE "${CHANNEL_SOURCE_DIR}/common/gpu/channel_nccl_p2p.c")
+set(FF_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(FF_NCCL_P2P_SOURCE "${FF_SOURCE_DIR}/common/gpu/ff_nccl_p2p.c")
 
 # --------------------------------------------------------------------
 # fypp preprocessing
@@ -80,25 +80,25 @@ endif()
 # Directories holding shared fypp definitions (.fypph).  Both the -I list the
 # expander is given and the dependency glob below are built from this one list,
 # so a new definition directory only has to be named once.
-set(CHANNEL_FYPP_INCLUDE_DIRS
-    "${CHANNEL_SOURCE_DIR}/channel/physics"
-    "${CHANNEL_SOURCE_DIR}/channel/numerics"
-    "${CHANNEL_SOURCE_DIR}/channel/io"
-    "${CHANNEL_SOURCE_DIR}/channel/linsolve")
+set(FF_FYPP_INCLUDE_DIRS
+    "${FF_SOURCE_DIR}/channel/physics"
+    "${FF_SOURCE_DIR}/channel/numerics"
+    "${FF_SOURCE_DIR}/channel/io"
+    "${FF_SOURCE_DIR}/channel/linsolve")
 
-set(CHANNEL_FYPP_INCLUDE_FLAGS)
-foreach(dir IN LISTS CHANNEL_FYPP_INCLUDE_DIRS)
-    list(APPEND CHANNEL_FYPP_INCLUDE_FLAGS -I "${dir}")
+set(FF_FYPP_INCLUDE_FLAGS)
+foreach(dir IN LISTS FF_FYPP_INCLUDE_DIRS)
+    list(APPEND FF_FYPP_INCLUDE_FLAGS -I "${dir}")
 endforeach()
 
 # Re-expand whenever any shared definition file changes, not just the .fypp itself.
-set(CHANNEL_FYPP_INCLUDE_GLOBS)
-foreach(dir IN LISTS CHANNEL_FYPP_INCLUDE_DIRS)
-    list(APPEND CHANNEL_FYPP_INCLUDE_GLOBS "${dir}/*.fypph")
+set(FF_FYPP_INCLUDE_GLOBS)
+foreach(dir IN LISTS FF_FYPP_INCLUDE_DIRS)
+    list(APPEND FF_FYPP_INCLUDE_GLOBS "${dir}/*.fypph")
 endforeach()
-file(GLOB CHANNEL_FYPP_INCLUDES ${CHANNEL_FYPP_INCLUDE_GLOBS})
+file(GLOB FF_FYPP_INCLUDES ${FF_FYPP_INCLUDE_GLOBS})
 
-function(channel_fypp_generate out_var)
+function(ff_fypp_generate out_var)
     set(generated)
     foreach(infile IN LISTS ARGN)
         get_filename_component(base "${infile}" NAME_WE)
@@ -106,10 +106,10 @@ function(channel_fypp_generate out_var)
         add_custom_command(
             OUTPUT "${outfile}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-            COMMAND ${FYPP_EXECUTABLE} ${CHANNEL_FYPP_INCLUDE_FLAGS}
+            COMMAND ${FYPP_EXECUTABLE} ${FF_FYPP_INCLUDE_FLAGS}
                     --line-length=132 --folding-mode=smart
                     "${infile}" "${outfile}"
-            DEPENDS "${infile}" ${CHANNEL_FYPP_INCLUDES}
+            DEPENDS "${infile}" ${FF_FYPP_INCLUDES}
             COMMENT "fypp: ${base}.fypp -> ${base}.f90"
             VERBATIM)
         list(APPEND generated "${outfile}")
@@ -117,84 +117,84 @@ function(channel_fypp_generate out_var)
     set(${out_var} "${generated}" PARENT_SCOPE)
 endfunction()
 
-channel_fypp_generate(SPECTRAL_GENERATED_SOURCES
-    ${CHANNEL_SOURCE_DIR}/common/util/byte_workspace.fypp
-    ${CHANNEL_SOURCE_DIR}/common/fft/ffts.fypp
+ff_fypp_generate(COMMON_GENERATED_SOURCES
+    ${FF_SOURCE_DIR}/common/util/byte_workspace.fypp
+    ${FF_SOURCE_DIR}/common/fft/ffts.fypp
 )
 
-channel_fypp_generate(CHANNEL_GENERATED_SOURCES
-    ${CHANNEL_SOURCE_DIR}/channel/numerics/compact_component_solve.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/physics/channel_equations.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/io/pressure_output.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/io/runtime_diagnostics.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/io/convvelo.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/run/case_setup.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/linsolve/compact_line_solvers.fypp
-    ${CHANNEL_SOURCE_DIR}/channel/linsolve/y_line_solvers.fypp
+ff_fypp_generate(CHANNEL_GENERATED_SOURCES
+    ${FF_SOURCE_DIR}/channel/numerics/compact_component_solve.fypp
+    ${FF_SOURCE_DIR}/channel/physics/channel_equations.fypp
+    ${FF_SOURCE_DIR}/channel/io/pressure_output.fypp
+    ${FF_SOURCE_DIR}/channel/io/runtime_diagnostics.fypp
+    ${FF_SOURCE_DIR}/channel/io/convvelo.fypp
+    ${FF_SOURCE_DIR}/channel/run/channel_setup.fypp
+    ${FF_SOURCE_DIR}/channel/linsolve/compact_line_solvers.fypp
+    ${FF_SOURCE_DIR}/channel/linsolve/y_line_solvers.fypp
 )
 
-channel_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
-    ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_utils.fypp
+ff_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
+    ${FF_SOURCE_DIR}/channel/test/test_convvelo_utils.fypp
 )
 
-# One library per directory of src/.  spectral_core (src/common) is the part
+# One library per directory of src/.  ff_common (src/common) is the part
 # that knows nothing about the geometry or the equations being solved: the grid
 # and decomposition, the run state, the FFTs, the transposes and the spectral
-# <-> physical round trip with its products.  channel_core (src/channel) adds
+# <-> physical round trip with its products.  ff_channel (src/channel) adds
 # the plane channel (v-eta equations, compact wall-normal solvers, deck,
-# restart, statistics, autotune, driver) on top; pipe_core (src/pipe) adds the
-# pipe.  Both link spectral_core alone, and spectral_core links nothing above
+# restart, statistics, autotune, driver) on top; ff_pipe (src/pipe) adds the
+# pipe.  Both link ff_common alone, and ff_common links nothing above
 # it: that is what keeps the layering honest.
 #
 # Every target_* setting below is applied to all core libraries (foreach over
-# CHANNEL_CORE_LIBS, which includes pipe_core), so they always compile with the
+# FF_LIBS, which includes ff_pipe), so they always compile with the
 # same definitions, include paths and libraries, PRIVATE ones included.
 #
 # Grouped by layer, in the order the layers stack.  CMake resolves Fortran
 # module dependencies itself, so this order is for the reader.
-add_library(spectral_core
+add_library(ff_common
     # common/util/ -- no domain vocabulary, depends on nothing in the code
-    ${CHANNEL_SOURCE_DIR}/common/util/env_options.f90
-    ${CHANNEL_SOURCE_DIR}/common/util/roctx.f90
-    ${CHANNEL_SOURCE_DIR}/common/util/emu_round.f90
+    ${FF_SOURCE_DIR}/common/util/env_options.f90
+    ${FF_SOURCE_DIR}/common/util/roctx.f90
+    ${FF_SOURCE_DIR}/common/util/emu_round.f90
     # common/numerics/ -- grid, dense linear algebra, the state the equations act on
-    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_grid.f90
-    ${CHANNEL_SOURCE_DIR}/common/numerics/banded_lu.f90
-    ${CHANNEL_SOURCE_DIR}/common/fft/fft_kinds.f90
-    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_state.f90
+    ${FF_SOURCE_DIR}/common/numerics/ff_grid.f90
+    ${FF_SOURCE_DIR}/common/numerics/banded_lu.f90
+    ${FF_SOURCE_DIR}/common/fft/fft_kinds.f90
+    ${FF_SOURCE_DIR}/common/numerics/ff_state.f90
     # communication
-    ${CHANNEL_SOURCE_DIR}/common/gpu/y_pipeline_nccl.f90
-    ${CHANNEL_SOURCE_DIR}/common/mpi/mpi_transpose.f90
+    ${FF_SOURCE_DIR}/common/gpu/y_pipeline_nccl.f90
+    ${FF_SOURCE_DIR}/common/mpi/mpi_transpose.f90
     # expanded from .fypp: byte_workspace, ffts
-    ${SPECTRAL_GENERATED_SOURCES}
+    ${COMMON_GENERATED_SOURCES}
     # the round trip and its products
-    ${CHANNEL_SOURCE_DIR}/common/numerics/spectral_products.f90
-    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_transforms.f90
+    ${FF_SOURCE_DIR}/common/numerics/spectral_products.f90
+    ${FF_SOURCE_DIR}/common/numerics/ff_transforms.f90
 )
 
-add_library(channel_core
+add_library(ff_channel
     # channel/numerics/ -- the compact stencils
-    ${CHANNEL_SOURCE_DIR}/channel/numerics/stencil_coefficients.f90
+    ${FF_SOURCE_DIR}/channel/numerics/stencil_coefficients.f90
     # channel/physics/ -- wall conditions and the start field
-    ${CHANNEL_SOURCE_DIR}/channel/physics/channel_bcs.f90
-    ${CHANNEL_SOURCE_DIR}/channel/physics/initial_condition.f90
+    ${FF_SOURCE_DIR}/channel/physics/channel_bcs.f90
+    ${FF_SOURCE_DIR}/channel/physics/initial_condition.f90
     # wall-normal solvers and decomposition choice
-    ${CHANNEL_SOURCE_DIR}/channel/linsolve/y_schur_solver.f90
-    ${CHANNEL_SOURCE_DIR}/channel/run/mpi_autotune.f90
+    ${FF_SOURCE_DIR}/channel/linsolve/y_schur_solver.f90
+    ${FF_SOURCE_DIR}/channel/run/mpi_autotune.f90
     # channel/io/ -- the deck, restart files, convvelo output
-    ${CHANNEL_SOURCE_DIR}/channel/io/config.f90
-    ${CHANNEL_SOURCE_DIR}/channel/io/restart_io.f90
-    ${CHANNEL_SOURCE_DIR}/channel/io/convvelo_io.f90
+    ${FF_SOURCE_DIR}/channel/io/config.f90
+    ${FF_SOURCE_DIR}/channel/io/restart_io.f90
+    ${FF_SOURCE_DIR}/channel/io/convvelo_io.f90
     # everything else expanded from .fypp
     ${CHANNEL_GENERATED_SOURCES}
     # channel/run/
-    ${CHANNEL_SOURCE_DIR}/channel/run/driver.f90
+    ${FF_SOURCE_DIR}/channel/run/channel_driver.f90
 )
-target_link_libraries(channel_core PUBLIC spectral_core)
-set(CHANNEL_CORE_LIBS spectral_core channel_core)
+target_link_libraries(ff_channel PUBLIC ff_common)
+set(FF_LIBS ff_common ff_channel)
 
 # The pipe target: dns-pipe's discretisation (coupled p, u, v, w in cylindrical
-# coordinates, see src/pipe) on spectral_core, without the channel physics.
+# coordinates, see src/pipe) on ff_common, without the channel physics.
 # It runs on the FFTW (CPU), HIP and CUDA backends; built by default with GNU
 # Fortran and nvfortran, elsewhere on request (-DCHANNEL_BUILD_PIPE=ON).
 if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU|NVHPC")
@@ -204,26 +204,26 @@ else()
 endif()
 option(CHANNEL_BUILD_PIPE "Build the pipe target (src/pipe)" ${_pipe_default})
 if(CHANNEL_BUILD_PIPE)
-    channel_fypp_generate(PIPE_GENERATED_SOURCES
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_linsolve.fypp
+    ff_fypp_generate(PIPE_GENERATED_SOURCES
+        ${FF_SOURCE_DIR}/pipe/pipe_linsolve.fypp
     )
-    add_library(pipe_core
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_grid.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_fields.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_setup.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_io.f90
+    add_library(ff_pipe
+        ${FF_SOURCE_DIR}/pipe/pipe_grid.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_fields.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_setup.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_io.f90
         ${PIPE_GENERATED_SOURCES}
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_flowrate.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_rhs.f90
-        ${CHANNEL_SOURCE_DIR}/pipe/pipe_driver.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_flowrate.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_rhs.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_driver.f90
     )
-    target_link_libraries(pipe_core PUBLIC spectral_core)
-    list(APPEND CHANNEL_CORE_LIBS pipe_core)
+    target_link_libraries(ff_pipe PUBLIC ff_common)
+    list(APPEND FF_LIBS ff_pipe)
     message(STATUS "Pipe target: on")
 endif()
 
-foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
-    target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/common/util")
+foreach(_lib IN LISTS FF_LIBS)
+    target_include_directories(${_lib} PUBLIC "${FF_SOURCE_DIR}/common/util")
 endforeach()
 
 # --------------------------------------------------------------------
@@ -238,7 +238,7 @@ endforeach()
 option(CHANNEL_HALF_CHANNEL "Solve a half channel instead of a full one" OFF)
 
 if(CHANNEL_HALF_CHANNEL)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PUBLIC halfchannel)
     endforeach()
     message(STATUS "Physics option: half channel")
@@ -256,7 +256,7 @@ endif()
 # GPU backends only (hipFFT or cuFFT); the FFTW build stops with an error.
 option(CHANNEL_SINGLE "Single-precision xz transforms and explicit-term storage" OFF)
 if(CHANNEL_SINGLE)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PUBLIC CHANNEL_SINGLE)
     endforeach()
     message(STATUS "Precision option: single-precision xz transforms and explicit-term storage")
@@ -293,7 +293,7 @@ endif()
 # MPI
 # --------------------------------------------------------------------
 find_package(MPI REQUIRED Fortran)
-foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+foreach(_lib IN LISTS FF_LIBS)
     target_link_libraries(${_lib} PUBLIC MPI::MPI_Fortran)
 endforeach()
 
@@ -304,11 +304,11 @@ endforeach()
 # runs under, else from the deck it finds.  The targets channel and pipe build
 # ff and the links of that name next to it, so `channel` and `pipe` work as
 # they always did, and `--target channel` / `--target pipe` still build them.
-add_executable(ff ${CHANNEL_SOURCE_DIR}/ff.f90)
-target_link_libraries(ff PRIVATE channel_core)
+add_executable(ff ${FF_SOURCE_DIR}/ff.f90)
+target_link_libraries(ff PRIVATE ff_channel)
 set(FF_GEOMETRIES channel)
 if(CHANNEL_BUILD_PIPE)
-    target_link_libraries(ff PRIVATE pipe_core)
+    target_link_libraries(ff PRIVATE ff_pipe)
     target_compile_definitions(ff PRIVATE FF_WITH_PIPE)
     list(APPEND FF_GEOMETRIES pipe)
 endif()
@@ -322,11 +322,11 @@ foreach(_geometry IN LISTS FF_GEOMETRIES)
     add_dependencies(${_geometry} ff)
 endforeach()
 
-add_executable(post_pressure ${CHANNEL_SOURCE_DIR}/channel/post/post_pressure.f90)
-target_link_libraries(post_pressure PRIVATE channel_core)
+add_executable(post_pressure ${FF_SOURCE_DIR}/channel/post/post_pressure.f90)
+target_link_libraries(post_pressure PRIVATE ff_channel)
 
-add_executable(post_convvelo ${CHANNEL_SOURCE_DIR}/channel/post/post_convvelo.f90)
-target_link_libraries(post_convvelo PRIVATE channel_core)
+add_executable(post_convvelo ${FF_SOURCE_DIR}/channel/post/post_convvelo.f90)
+target_link_libraries(post_convvelo PRIVATE ff_channel)
 
 # --------------------------------------------------------------------
 # Tests
@@ -334,46 +334,46 @@ target_link_libraries(post_convvelo PRIVATE channel_core)
 
 set(TEST_NPROCS 1 CACHE STRING "Number of MPI ranks for regression test")
 
-add_executable(test_regression ${CHANNEL_SOURCE_DIR}/channel/test/test_regression.f90)
-target_link_libraries(test_regression PRIVATE channel_core)
+add_executable(test_regression ${FF_SOURCE_DIR}/channel/test/test_regression.f90)
+target_link_libraries(test_regression PRIVATE ff_channel)
 
-add_executable(test_regression_scalar ${CHANNEL_SOURCE_DIR}/channel/test/test_regression_scalar.f90)
-target_link_libraries(test_regression_scalar PRIVATE channel_core)
+add_executable(test_regression_scalar ${FF_SOURCE_DIR}/channel/test/test_regression_scalar.f90)
+target_link_libraries(test_regression_scalar PRIVATE ff_channel)
 
-add_executable(test_pressure_dpdy ${CHANNEL_SOURCE_DIR}/channel/test/test_pressure_dpdy.f90)
-target_link_libraries(test_pressure_dpdy PRIVATE channel_core)
+add_executable(test_pressure_dpdy ${FF_SOURCE_DIR}/channel/test/test_pressure_dpdy.f90)
+target_link_libraries(test_pressure_dpdy PRIVATE ff_channel)
 
 # Shared by three test executables.  Compiling it once as its own target keeps
 # parallel builds from racing to write the same Fortran module file.
 add_library(test_convvelo_utils STATIC ${CHANNEL_GENERATED_TEST_SOURCES})
-target_link_libraries(test_convvelo_utils PUBLIC channel_core)
+target_link_libraries(test_convvelo_utils PUBLIC ff_channel)
 
-add_executable(test_convvelo_stats ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_stats.f90)
+add_executable(test_convvelo_stats ${FF_SOURCE_DIR}/channel/test/test_convvelo_stats.f90)
 target_link_libraries(test_convvelo_stats PRIVATE test_convvelo_utils)
 
-add_executable(test_convvelo_direct ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_direct.f90)
-target_link_libraries(test_convvelo_direct PRIVATE channel_core)
+add_executable(test_convvelo_direct ${FF_SOURCE_DIR}/channel/test/test_convvelo_direct.f90)
+target_link_libraries(test_convvelo_direct PRIVATE ff_channel)
 
-add_executable(test_convvelo_runtime ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_runtime.f90)
+add_executable(test_convvelo_runtime ${FF_SOURCE_DIR}/channel/test/test_convvelo_runtime.f90)
 target_link_libraries(test_convvelo_runtime PRIVATE test_convvelo_utils)
 
-add_executable(test_convvelo_mpi_io ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_mpi_io.f90)
-target_link_libraries(test_convvelo_mpi_io PRIVATE channel_core)
+add_executable(test_convvelo_mpi_io ${FF_SOURCE_DIR}/channel/test/test_convvelo_mpi_io.f90)
+target_link_libraries(test_convvelo_mpi_io PRIVATE ff_channel)
 
-add_executable(test_post_convvelo ${CHANNEL_SOURCE_DIR}/channel/test/test_post_convvelo.f90)
+add_executable(test_post_convvelo ${FF_SOURCE_DIR}/channel/test/test_post_convvelo.f90)
 target_link_libraries(test_post_convvelo PRIVATE test_convvelo_utils)
 
-add_executable(test_y_pencil_transpose ${CHANNEL_SOURCE_DIR}/channel/test/test_y_pencil_transpose.f90)
-target_link_libraries(test_y_pencil_transpose PRIVATE channel_core)
+add_executable(test_y_pencil_transpose ${FF_SOURCE_DIR}/channel/test/test_y_pencil_transpose.f90)
+target_link_libraries(test_y_pencil_transpose PRIVATE ff_channel)
 
-add_executable(test_mean_correction ${CHANNEL_SOURCE_DIR}/channel/test/test_mean_correction.f90)
-target_link_libraries(test_mean_correction PRIVATE channel_core)
+add_executable(test_mean_correction ${FF_SOURCE_DIR}/channel/test/test_mean_correction.f90)
+target_link_libraries(test_mean_correction PRIVATE ff_channel)
 
-add_executable(test_mpi_autotune_candidates ${CHANNEL_SOURCE_DIR}/channel/test/test_mpi_autotune_candidates.f90)
-target_link_libraries(test_mpi_autotune_candidates PRIVATE channel_core)
+add_executable(test_mpi_autotune_candidates ${FF_SOURCE_DIR}/channel/test/test_mpi_autotune_candidates.f90)
+target_link_libraries(test_mpi_autotune_candidates PRIVATE ff_channel)
 
-add_executable(test_scalar_neumann ${CHANNEL_SOURCE_DIR}/channel/test/test_scalar_neumann.f90)
-target_link_libraries(test_scalar_neumann PRIVATE channel_core)
+add_executable(test_scalar_neumann ${FF_SOURCE_DIR}/channel/test/test_scalar_neumann.f90)
+target_link_libraries(test_scalar_neumann PRIVATE ff_channel)
 
 # Add a CTest target
 enable_testing()
@@ -392,11 +392,11 @@ endif()
 if (CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O0 -malign-double -fall-intrinsics -ffree-line-length-none -g -fcheck=all -fbacktrace -Wall")
 
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PRIVATE HAVE_FFTW)
     endforeach()
     find_package(FFTW REQUIRED COMPONENTS DOUBLE_LIB)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_link_libraries(${_lib} PUBLIC FFTW::Double)
     endforeach()
 
@@ -408,10 +408,10 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
         set(CMAKE_CUDA_ARCHITECTURES 75 80 86 90 100 120)
     endif()
 
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_include_directories(${_lib} PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     endforeach()
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_link_libraries(${_lib} PUBLIC CUDA::cufft CUDA::cudart CUDA::cusparse)
     endforeach()
 
@@ -505,20 +505,20 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
         )
     endif()
     if(NCCL_INCLUDE_DIR AND NCCL_LIBRARY)
-        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_sources(ff_common PRIVATE ${FF_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS FF_LIBS)
             target_include_directories(${_lib} PRIVATE ${NCCL_INCLUDE_DIR})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_link_libraries(${_lib} PUBLIC ${NCCL_LIBRARY})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_compile_definitions(${_lib} PRIVATE HAVE_NCCL)
         endforeach()
         read_nccl_header_version("${NCCL_INCLUDE_DIR}" NCCL_VERSION)
         read_nccl_header_has_alltoall("${NCCL_INCLUDE_DIR}" NCCL_HAS_NATIVE_ALLTOALL)
         if(NCCL_HAS_NATIVE_ALLTOALL)
-            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            foreach(_lib IN LISTS FF_LIBS)
                 target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
             endforeach()
         endif()
@@ -532,12 +532,12 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
     # FindCUDAToolkit does not report. Look for either, and fall back to
     # compiling the ranges out rather than failing to link.
     if(TARGET CUDA::nvToolsExt)
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_link_libraries(${_lib} PUBLIC CUDA::nvToolsExt)
         endforeach()
         set(CHANNEL_HAVE_NVTX ON)
     elseif(CUDA_nvToolsExt_LIBRARY)
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_link_libraries(${_lib} PUBLIC ${CUDA_nvToolsExt_LIBRARY})
         endforeach()
         set(CHANNEL_HAVE_NVTX ON)
@@ -547,14 +547,14 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
             HINTS ${CUDAToolkit_LIBRARY_DIR} ${CUDAToolkit_LIBRARY_ROOT}
             PATH_SUFFIXES lib lib64 targets/x86_64-linux/lib)
         if(CUDA_nvtx3interop_LIBRARY)
-            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            foreach(_lib IN LISTS FF_LIBS)
                 target_link_libraries(${_lib} PUBLIC ${CUDA_nvtx3interop_LIBRARY})
             endforeach()
             set(CHANNEL_HAVE_NVTX ON)
         endif()
     endif()
     if(CHANNEL_HAVE_NVTX)
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_compile_definitions(${_lib} PRIVATE HAVE_NVTX)
         endforeach()
         message(STATUS "NVTX profiling ranges enabled")
@@ -563,16 +563,16 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "NVHPC")
     endif()
 
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O3 -mp -mp=gpu -Minfo=mp -Mcache_align -cuda") #
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PRIVATE HAVE_CUDA)
     endforeach()
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Intel")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -fpp -O0 -fp-model=precise")
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PRIVATE HAVE_FFTW)
     endforeach()
     find_package(FFTW REQUIRED COMPONENTS DOUBLE_LIB)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_link_libraries(${_lib} PUBLIC FFTW::Double)
     endforeach()
 
@@ -580,7 +580,7 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -e Z -O2 -hfp0 -homp -lrocprofiler-sdk-roctx")
 
     find_package(hipfort REQUIRED COMPONENTS hip hipfft)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_link_libraries(${_lib} PRIVATE hipfort::hip hipfort::hipfft)
     endforeach()
     find_path(RCCL_INCLUDE_DIR
@@ -594,20 +594,20 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
         PATH_SUFFIXES lib lib64
     )
     if(RCCL_INCLUDE_DIR AND RCCL_LIBRARY)
-        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_sources(ff_common PRIVATE ${FF_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS FF_LIBS)
             target_include_directories(${_lib} PRIVATE ${RCCL_INCLUDE_DIR})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_link_libraries(${_lib} PRIVATE ${RCCL_LIBRARY})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_compile_definitions(${_lib} PRIVATE HAVE_NCCL HAVE_RCCL)
         endforeach()
         read_nccl_header_version("${RCCL_INCLUDE_DIR}" RCCL_VERSION)
         read_nccl_header_has_alltoall("${RCCL_INCLUDE_DIR}" RCCL_HAS_NATIVE_ALLTOALL)
         if(RCCL_HAS_NATIVE_ALLTOALL)
-            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            foreach(_lib IN LISTS FF_LIBS)
                 target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
             endforeach()
         endif()
@@ -615,23 +615,23 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "Cray")
     else()
         message(STATUS "RCCL not found; CHANNEL_COMM=nccl backend disabled for HIP")
     endif()
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PRIVATE HAVE_HIP)
     endforeach()
     message(STATUS "hipfort_DIR = ${hipfort_DIR}")
 elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
     # The offload linker requires position-independent host objects, in every
-    # core library: channel_nccl_p2p.c and roctx.f90 sit in spectral_core, and
-    # the pipe target links spectral_core without channel_core.
+    # core library: ff_nccl_p2p.c and roctx.f90 sit in ff_common, and
+    # the pipe target links ff_common without ff_channel.
     find_package(rocprofiler-sdk-roctx REQUIRED CONFIG)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         set_target_properties(${_lib} PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_link_libraries(${_lib} PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
     endforeach()
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -cpp -O2 -fopenmp -fopenmp -fopenmp-targets=amdgcn-amd-amdhsa --offload-arch=gfx942")
 
     find_package(hipfort REQUIRED COMPONENTS hip hipfft)
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_link_libraries(${_lib} PUBLIC hipfort::hip hipfort::hipfft)
     endforeach()
     find_path(RCCL_INCLUDE_DIR
@@ -645,20 +645,20 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
         PATH_SUFFIXES lib lib64
     )
     if(RCCL_INCLUDE_DIR AND RCCL_LIBRARY)
-        target_sources(spectral_core PRIVATE ${CHANNEL_NCCL_P2P_SOURCE})
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        target_sources(ff_common PRIVATE ${FF_NCCL_P2P_SOURCE})
+        foreach(_lib IN LISTS FF_LIBS)
             target_include_directories(${_lib} PRIVATE ${RCCL_INCLUDE_DIR})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_link_libraries(${_lib} PUBLIC ${RCCL_LIBRARY})
         endforeach()
-        foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+        foreach(_lib IN LISTS FF_LIBS)
             target_compile_definitions(${_lib} PRIVATE HAVE_NCCL HAVE_RCCL)
         endforeach()
         read_nccl_header_version("${RCCL_INCLUDE_DIR}" RCCL_VERSION)
         read_nccl_header_has_alltoall("${RCCL_INCLUDE_DIR}" RCCL_HAS_NATIVE_ALLTOALL)
         if(RCCL_HAS_NATIVE_ALLTOALL)
-            foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+            foreach(_lib IN LISTS FF_LIBS)
                 target_compile_definitions(${_lib} PRIVATE HAVE_NCCL_ALLTOALL)
             endforeach()
         endif()
@@ -666,7 +666,7 @@ elseif (CMAKE_Fortran_COMPILER_ID MATCHES "LLVMFlang")
     else()
         message(STATUS "RCCL not found; CHANNEL_COMM=nccl backend disabled for HIP")
     endif()
-    foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
+    foreach(_lib IN LISTS FF_LIBS)
         target_compile_definitions(${_lib} PRIVATE HAVE_HIP)
     endforeach()
     message(STATUS "hipfort_DIR = ${hipfort_DIR}")
@@ -685,7 +685,7 @@ if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
             -DFC=${CMAKE_Fortran_COMPILER}
             -DFFLAGS=${CMAKE_Fortran_FLAGS}
             -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
-            -DSRC_DIR=${CHANNEL_SOURCE_DIR}
+            -DSRC_DIR=${FF_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_physics_options.cmake
     )
     set_tests_properties(physics_options_compile PROPERTIES PROCESSORS 1)

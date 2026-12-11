@@ -6,7 +6,7 @@
 ! Argument: the directory of the reference data (tests/pipe/data).
 program test_pipe_setup
   use, intrinsic :: iso_c_binding
-  use channel_grid
+  use ff_grid
   use pipe_grid
   use pipe_setup
   use pipe_io, only: pipe_read_vfield

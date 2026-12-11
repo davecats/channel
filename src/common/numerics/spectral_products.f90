@@ -18,7 +18,7 @@
 module spectral_products
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
+  use ff_grid
   use ffts
   use emu_round
   implicit none

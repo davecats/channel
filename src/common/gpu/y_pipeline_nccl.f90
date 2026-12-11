@@ -500,7 +500,7 @@ contains
 #endif
   end subroutine channel_nccl_alltoall
 
-  ! Nonblocking point-to-point on a context (see channel_nccl_p2p.c): isend
+  ! Nonblocking point-to-point on a context (see ff_nccl_p2p.c): isend
   ! queues, irecv posts and returns a ticket, test/wait look at that ticket,
   ! flush sends the queued messages, complete drains the stream.  Counts are
   ! double complex; the pointers are device addresses.

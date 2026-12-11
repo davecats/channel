@@ -21,8 +21,8 @@ module pipe_driver
 
   use, intrinsic :: iso_c_binding
   use mpi_f08
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use pipe_grid
   use pipe_fields
   use pipe_setup

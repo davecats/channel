@@ -56,12 +56,12 @@ checklist at the end.**
   clause` for a name that **is** in the clause, often in a file the PR did not
   touch (PR #26: `der` in `compact_component_solve`, `k2`, `ni`, `nx0` in
   `channel_equations`). gfortran, CCE and amdflang accept the code.
-- **Cause:** module `A` imports `x` at module level (`use channel_grid, only:
+- **Cause:** module `A` imports `x` at module level (`use ff_grid, only:
   …, k2` in `y_line_solvers`, private). A scope that uses `A` — even with
   `use A, only: something_else` — and also sees `x` through its own import
   then has two paths to `x`, and nvfortran's `default(none)` check rejects the
   kernel. Importing the same module both at module level and again inside a
-  routine (`use channel_grid, only: k2` in the routine, `only: ny0, …` at the
+  routine (`use ff_grid, only: k2` in the routine, `only: ny0, …` at the
   top) triggers it too.
 - **Write instead:**
   - In a module that others `use` (`y_line_solvers`, `y_schur_solver`, …),
@@ -75,16 +75,16 @@ checklist at the end.**
     fixes), never with a module-level `use`.
 - **The name `y` and `cudafor` (Dec 2026, the pipe).** A different leak with
   the same message: once a scope sees `cudafor` (directly, or through `cufft`,
-  `ffts`, `spectral_products`, `channel_transforms`) *after* it has seen
-  `channel_grid`'s `y`, nvfortran 25.9 rejects every `default(none)` kernel
+  `ffts`, `spectral_products`, `ff_transforms`) *after* it has seen
+  `ff_grid`'s `y`, nvfortran 25.9 rejects every `default(none)` kernel
   that names `y`. Only `y` is affected (`dy`, `k2` and a module-local `y` are
   fine); renaming on import (`yr => y`) does not help (the message still says
   `y`); reordering the scope's own `use` lines does not help when a module it
   imports already saw them in the wrong order (`spectral_products`: `use
-  channel_grid` before `use ffts`). What works: `use cudafor, only:
+  ff_grid` before `use ffts`). What works: `use cudafor, only:
   cudaDeviceSynchronize` (under `HAVE_CUDA`) as the **first** `use` of the
   module, before anything that brings `y` (`src/pipe/pipe_rhs.f90`).
-  Minimal reproducer: `use channel_grid` then `use cudafor, only:
+  Minimal reproducer: `use ff_grid` then `use cudafor, only:
   cudaDeviceSynchronize`, and a kernel `default(none) shared(y, ...)`.
 - Related, older rules (Aug 2026): a module must not both `use` another module
   and declare its own `!$omp declare target` variables; device-callable
@@ -177,11 +177,11 @@ checklist at the end.**
   32 build jobs); start that build first.
 - **Per-target settings must cover every core library.** amdflang's offload
   linker needs position-independent host objects and roctx in every library
-  that holds `channel_nccl_p2p.c` or `roctx.f90`. PR #30 set both on
-  `channel_core`; PR #31 then moved those files into `spectral_core`, which
-  the pipe target links without `channel_core`, and the merged tree failed with
+  that holds `ff_nccl_p2p.c` or `roctx.f90`. PR #30 set both on
+  `ff_channel`; PR #31 then moved those files into `ff_common`, which
+  the pipe target links without `ff_channel`, and the merged tree failed with
   `ld.lld: relocation R_X86_64_32 … recompile with -fPIC` (fixed in 28ab15f).
-  Apply such settings in `foreach(_lib IN LISTS CHANNEL_CORE_LIBS)`, never to
+  Apply such settings in `foreach(_lib IN LISTS FF_LIBS)`, never to
   one named library, and rebuild on Hunter after any change to the library
   split.
 

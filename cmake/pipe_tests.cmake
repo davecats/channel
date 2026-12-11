@@ -6,11 +6,11 @@
 set(PIPE_TEST_DATA ${CMAKE_SOURCE_DIR}/tests/pipe/data)
 set(PIPE_TEST_DATA_X6 ${CMAKE_SOURCE_DIR}/tests/pipe/data_x6)
 
-add_library(pipe_test_utils STATIC ${CHANNEL_SOURCE_DIR}/pipe/test/pipe_test_utils.f90)
-target_link_libraries(pipe_test_utils PUBLIC pipe_core)
+add_library(pipe_test_utils STATIC ${FF_SOURCE_DIR}/pipe/test/pipe_test_utils.f90)
+target_link_libraries(pipe_test_utils PUBLIC ff_pipe)
 
 function(add_pipe_test name)
-    add_executable(${name} ${CHANNEL_SOURCE_DIR}/pipe/test/${name}.f90)
+    add_executable(${name} ${FF_SOURCE_DIR}/pipe/test/${name}.f90)
     target_link_libraries(${name} PRIVATE pipe_test_utils)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}> ${PIPE_TEST_DATA}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -28,7 +28,7 @@ endfunction()
 #   npy4 uniform  (6, 12, 18)           iy0 = 18: a line starts on the first
 #                 row of a rank, the rank below needs its axis row as ghost
 #   npy3 3,12                           a two-row rank holding the axis
-add_executable(test_pipe_steps ${CHANNEL_SOURCE_DIR}/pipe/test/test_pipe_steps.f90)
+add_executable(test_pipe_steps ${FF_SOURCE_DIR}/pipe/test/test_pipe_steps.f90)
 target_link_libraries(test_pipe_steps PRIVATE pipe_test_utils)
 
 function(add_pipe_steps_test name nprocs data)

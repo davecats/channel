@@ -100,7 +100,7 @@
   ! row (see the header) and sends its own last two rows' (u1 + i u2) to send_off.
   subroutine ys_fa_factor${sfx}$(first_line, line_count, active_n, has_left, has_right, recv_off, send_off)
     use stencil_coefficients, only: der
-    use channel_state, only: ni
+    use ff_state, only: ni
     implicit none
     integer(C_INT), intent(in) :: first_line, line_count, active_n, recv_off, send_off
     logical, intent(in) :: has_left, has_right

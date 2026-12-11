@@ -10,14 +10,14 @@
 ! operator is second order either way, and this is what proves it.
 program test_convvelo_direct
   use, intrinsic :: iso_c_binding
-  use case_setup, only: nPhi, ny0, nyN, nz, nx0, nxN, V, sync_velocity_to_device, free_memory
+  use channel_setup, only: nPhi, ny0, nyN, nz, nx0, nxN, V, sync_velocity_to_device, free_memory
   use convvelo, only: init_convvelo, reset_convvelo_stats, free_convvelo, &
                       convvelo_direct_enabled, convvelo_direct_output, &
                       convvelo_prev1, convvelo_prev2, &
                       save_convvelo_time_level, accumulate_direct_numerator, &
                       copy_convvelo_field_average
   use pressure_output, only: free_pressure_output
-  use driver, only: initialize
+  use channel_driver, only: initialize
   use mpi_f08
   implicit none
 

@@ -1,6 +1,6 @@
 PROGRAM regression_test
-  USE case_setup
-  USE driver
+  USE channel_setup
+  USE channel_driver
   IMPLICIT NONE
 
   CHARACTER(len=256) :: config_file, restart_in, restart_expected

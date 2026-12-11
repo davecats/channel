@@ -10,7 +10,7 @@
 !
 ! Why a quartic and not the cosh/sinh solution of the Helmholtz problem.  The
 ! compact stencils are built by requiring exactness on polynomials of degree 4
-! (case_setup.fypp, setup_derivatives), and that holds for every row the closure
+! (channel_setup.fypp, setup_derivatives), and that holds for every row the closure
 ! uses:
 !
 !   sum_j der(iy,2,j)*p(y_j)  =  sum_j der(iy,0,j)*p''(y_j)   exactly
@@ -34,10 +34,10 @@
 ! checked against both legs as well.
 program test_scalar_neumann
   use, intrinsic :: iso_c_binding
-  use case_setup, only: ny, der, ni, y, d040, d140, d04n, d14n, iproc, nPhi, &
+  use channel_setup, only: ny, der, ni, y, d040, d140, d04n, d14n, iproc, nPhi, &
                         phi0bc, phi0m1bc, phinbc, phinp1bc, phi_bc_kind, &
                         PHI_BC_DIRICHLET, PHI_BC_NEUMANN, free_memory
-  use driver, only: initialize
+  use channel_driver, only: initialize
   use mpi_transpose, only: ierr, MPI_Abort, MPI_Finalize, MPI_COMM_WORLD
   use compact_line_solvers, only: solve_full_line_compact
   implicit none

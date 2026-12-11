@@ -5,12 +5,12 @@ module convvelo
 
   use, intrinsic :: iso_c_binding
   use config, only: ini_config, has_section, get_string, get_real, get_logical
-  use case_setup, only: V, nPhi, nz, ny, nxd, izd, factor, &
+  use channel_setup, only: V, nPhi, nz, ny, nxd, izd, factor, &
                      apply_dy, apply_d2y, has_terminal, &
                      time, deltat, overlapping
   use pressure_output, only: compute_poisson, compute_dpdy
-  use channel_grid, only: ny0, nyN, nx0, nxN, nxB, nzB, has_average, nzd
-  use channel_transforms, only: spectral_field_to_real_x, real_x_to_spectral_field
+  use ff_grid, only: ny0, nyN, nx0, nxN, nxB, nzB, has_average, nzd
+  use ff_transforms, only: spectral_field_to_real_x, real_x_to_spectral_field
   use convvelo_io, only: write_convvelo_raw_file, write_convvelo_layout_file, average_convvelo_field, &
                          average_convvelo_direct_field, write_convvelo_timing_file
   use ffts, only: VVdz

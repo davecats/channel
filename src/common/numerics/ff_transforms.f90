@@ -17,11 +17,12 @@
 ! workspace window as the forward transform; the cross-rank reduction of what
 ! it leaves in cfl, and the timestep adaptation, are in statistics.
 
-module channel_transforms
+! Called channel_transforms until Dec 2026, when the pipe started sharing it.
+module ff_transforms
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use spectral_products, only: build_products
   use mpi_transpose
   use roctx, only: roctxPush, roctxPop
@@ -353,4 +354,4 @@ CONTAINS
       end do
     end do
   END SUBROUTINE real_x_to_spectral_field
-end module channel_transforms
+end module ff_transforms

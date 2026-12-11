@@ -188,8 +188,8 @@ $:rhs_load_der([0, 2, 3])
 module channel_equations
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state
+  use ff_grid
+  use ff_state
   use stencil_coefficients
   use compact_component_solve
   use mpi_transpose

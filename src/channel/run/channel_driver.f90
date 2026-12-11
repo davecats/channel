@@ -13,7 +13,8 @@
 
 #include "build_options.h"
 
-MODULE driver
+! Called driver until Dec 2026 (named after the geometry, as pipe_driver).
+MODULE channel_driver
   USE roctx, ONLY: roctxPush, roctxPop
   USE env_options, ONLY: env_flag, env_int
 
@@ -21,9 +22,9 @@ CONTAINS
   !==========================================================
   SUBROUTINE initialize(config_file, restart_file, solveNS)
     use config, only: ini_config, read_ini_file
-    USE case_setup
+    USE channel_setup
     USE mpi_transpose, only: init_MPI
-    USE channel_transforms, only: transform_to_physical, compute_cfl
+    USE ff_transforms, only: transform_to_physical, compute_cfl
     USE mpi_autotune, only: configure_mpi_decomposition
     USE convvelo, only: init_convvelo_runtime, get_convvelo_memory_estimate, get_convvelo_workspace_estimate, configure_convvelo
     USE ffts, only: get_fft_memory_estimate
@@ -270,8 +271,8 @@ USE pressure_output, only: init_pressure_output, free_pressure_output, get_press
 
   !==========================================================
   SUBROUTINE timeloop()
-    USE case_setup
-    USE channel_transforms, only: transform_to_physical, transform_back_and_build_rhs, compute_cfl
+    USE channel_setup
+    USE ff_transforms, only: transform_to_physical, transform_back_and_build_rhs, compute_cfl
     USE channel_equations, only: buildrhs
     USE convvelo, only: advance_convvelo_runtime
     USE emu_round
@@ -370,7 +371,7 @@ USE pressure_output, only: init_pressure_output, free_pressure_output, get_press
   END SUBROUTINE timeloop
 
   SUBROUTINE finalize()
-    USE case_setup, only: disable_restart_write, has_terminal, time, save_restart_file, V, &
+    USE channel_setup, only: disable_restart_write, has_terminal, time, save_restart_file, V, &
 #ifdef HAVE_FFTW
                           VVdz, VVdx, rVVdx, &
 #endif
@@ -435,4 +436,4 @@ USE pressure_output, only: init_pressure_output, free_pressure_output, get_press
     floats_to_mib = 8.0d0*real(n_floats, C_DOUBLE)/(1024.0d0*1024.0d0)
   end function floats_to_mib
 
-END MODULE driver
+END MODULE channel_driver

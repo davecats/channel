@@ -20,7 +20,7 @@
 module restart_io
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
+  use ff_grid
   use roctx, only: roctxPush, roctxPop
   use mpi_transpose, only: vel_read_type, vel_field_type, writeview_type, owned2write_type
   use mpi_f08

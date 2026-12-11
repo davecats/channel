@@ -37,7 +37,7 @@
     use omp_lib
 #endif
     use roctx
-    use channel_grid
+    use ff_grid
     use fft_kinds, only: fk
     use y_pipeline_nccl, only: channel_comm_alltoall_complex, channel_comm_alltoall_wait, channel_comm_cache, &
                                channel_comm_cache_reserve, channel_comm_cache_finalize
@@ -66,7 +66,7 @@
     integer, allocatable, target, save :: yslab_send_displs(:), yslab_recv_displs(:)
     integer(C_INT), save :: yslab_owned_first_line = 1
     integer(C_INT), save :: yslab_owned_line_count = 0
-    ! The mesh and the decomposition itself live in channel_grid; init_MPI
+    ! The mesh and the decomposition itself live in ff_grid; init_MPI
     ! below fills them in.  Only the quantities specific to the transposes are
     ! declared here.
     integer(C_INT), save :: ierr, sendcount

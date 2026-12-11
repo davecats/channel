@@ -9,7 +9,7 @@
 ! alternatives -- so the one place a user would look for it was the one place
 ! it was not.
 !
-! generate_initial_field is called by case_setup when restart_read finds no
+! generate_initial_field is called by channel_setup when restart_read finds no
 ! file.  It writes the spectral field directly: the mean mode (iz = 0, ix = 0)
 ! carries the base profile, and every mode gets a small random phase
 ! perturbation to seed the transition.
@@ -37,8 +37,8 @@
 module initial_condition
 
   use, intrinsic :: iso_c_binding
-  use channel_grid
-  use channel_state, only: INITIAL_SEED_UNSET
+  use ff_grid
+  use ff_state, only: INITIAL_SEED_UNSET
 
   implicit none
   private
