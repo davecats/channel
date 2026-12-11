@@ -78,7 +78,7 @@ global balance is a separate, secondary choice (section 5).
 
 ## 2. What the code does today
 
-The scalar wall rows live in exactly one place, `src/physics/channel_bcs.f90`:
+The scalar wall rows live in exactly one place, `src/channel/physics/channel_bcs.f90`:
 
 ```fortran
 phi0bc = d040; phi0m1bc = der(1, 3, :)        ! Dirichlet, bottom
@@ -125,7 +125,7 @@ inaccurate.
 row at node `ny`, with a **zero coefficient on the ghost node `ny+1`** (band
 index `+2`). But every consumer of the upper ghost row divides by that entry:
 
-- `src/linsolve/wall_closure.fypph:56` — `fold_ghost_into_upper_wall` divides by
+- `src/channel/linsolve/wall_closure.fypph:56` — `fold_ghost_into_upper_wall` divides by
   `eqnp1(2)`;
 - `wall_closure.fypph:97` — `eliminate_upper_last_row` divides by `ghost_diag =
   ys_eqnp1_owner(2,...)`;
@@ -137,7 +137,7 @@ index `+2`). But every consumer of the upper ghost row divides by that entry:
 All four are a division by exactly zero. Building `-DCHANNEL_PHI_NEUMANN=ON`
 today and running it produces NaN on the first substep, on CPU and GPU alike.
 It has never been exercised: `cmake/check_physics_options.cmake` only checks that
-the guarded branches *compile*, and `src/physics/README.md` says so in as many
+the guarded branches *compile*, and `src/channel/README.md` says so in as many
 words ("nothing checks that their numbers are right").
 
 The bottom wall is correct: `phi0m1bc = der(1,3,:)` keeps the compact fourth-
@@ -172,7 +172,7 @@ the scalars never reach. (`apply_dy`/`apply_d2y` do pass `lambda = 0`, but they
 use a different assembly and their own boundary callback, not these rows.)
 
 Verified numerically on the production mesh by
-`tools/check_scalar_wall_closure.py`, which rebuilds the stencils and assembles
+`tools/channel/check_scalar_wall_closure.py`, which rebuilds the stencils and assembles
 the same system:
 
 | | rank at k=0 | cond (row-equilibrated) |
@@ -313,7 +313,7 @@ mean-profile transient on two of the three.
 
 ### Stage 0 — unblock the existing option (1 line)
 
-`src/physics/channel_bcs.f90`: drop `phinp1bc = d04n` from the `phiNeumann`
+`src/channel/physics/channel_bcs.f90`: drop `phinp1bc = d04n` from the `phiNeumann`
 branch so the top keeps `der(ny-1, 3, :)`, mirroring the bottom.
 
 Build: `cmake -S . -B build-h2 -DCHANNEL_PHI_NEUMANN=ON && cmake --build build-h2 -j`.
@@ -324,13 +324,13 @@ single-BC campaign.
 ### Stage 1 — validate before burning node-hours
 
 1. **Unit test (would have caught the bug).** Extend
-   `src/test/test_mean_correction.f90`, or add `test_scalar_neumann.f90` beside
+   `src/channel/test/test_mean_correction.f90`, or add `test_scalar_neumann.f90` beside
    it: solve `lambda*phi - alpha*(D^2 - k^2)phi = f` on the real mesh at `k = 0`
    through `solve_full_line_compact` with `phi0bc = d140`,
    `phi0m1bc = der(1,3,:)`, `phinbc = d14n`, `phinp1bc = der(ny-1,3,:)` and
    inhomogeneous wall values `a`, `b`; compare against the closed-form
    cosh/sinh solution. Assert the recovered `phi'(0)`, `phi'(2)` equal `a`, `b`
-   to round-off. Register it in `cmake/tests.cmake`.
+   to round-off. Register it in `cmake/channel_tests.cmake`.
 2. **Conservation check, end to end.** `nPhi = 1`, Neumann, `t0 = tN = g`
    (variant A), `meantb = 0`, short run from a turbulent restart. Assert
    `d/dt ∫phi dy ≈ 0` and that the wall-gradient columns of `Runtimedata.phi`

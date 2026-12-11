@@ -7,16 +7,16 @@
 
 > **Note (Aug 4 2026): the source tree was reorganised after most of this file
 > was written.** `src/core/` no longer exists; sources now live under
-> `src/physics/`, `src/numerics/`, `src/io/`, `src/run/` and `src/util/`, and
+> `src/channel/physics/`, `src/numerics/`, `src/channel/io/`, `src/channel/run/` and `src/common/util/`, and
 > several modules were renamed (`dnsdata` -> `case_setup`, `compact_stencils`
 > -> `stencil_coefficients`, `channel_stencils.fypph` -> `stencil_macros.fypph`,
 > `statistics` -> `runtime_diagnostics`, `rbmat` -> `banded_lu`, `header.h` ->
 > `build_options.h`, `solve_compact_component_current_layout` ->
 > `solve_wall_normal_component`). The historical entries below deliberately keep
 > the names that were current when they were written; see
-> `src/physics/README.md` and the memory note `channel-src-layout` for the
+> `src/channel/README.md` and the memory note `channel-src-layout` for the
 > mapping. The subject of "Do this first" is unaffected and still outstanding --
-> the three pack kernels are unchanged in `src/linsolve/y_line_solvers.fypp`.
+> the three pack kernels are unchanged in `src/channel/linsolve/y_line_solvers.fypp`.
 
 Copy the block below as the opening message.
 
@@ -24,7 +24,7 @@ Copy the block below as the opening message.
 
 Continue simplifying `channel` for readability, without changing behaviour.
 This time the subject is the **send side** of the pipelined-LU messages and
-the solution-halo kernels in `src/linsolve/y_line_solvers.fypp` -- see "Do
+the solution-halo kernels in `src/channel/linsolve/y_line_solvers.fypp` -- see "Do
 this first" below. The receive side was just done and left these out for
 stated reasons; your job is to test those reasons rather than inherit them,
 and "these should stay written out, because ..." is a complete answer. What is
@@ -49,7 +49,7 @@ Thirteen code commits, each independently verified against the full gate.
 
 - **The `start`/`_continue` duplication is settled** (four commits, below).
 
-- **The convvelo MPI-IO writer is out.** `src/io/convvelo_io.f90` holds the
+- **The convvelo MPI-IO writer is out.** `src/channel/io/convvelo_io.f90` holds the
   raw-statistics writer, the profile write, the field averaging and the
   `.fields` layout file, taking its state as arguments rather than `use`ing
   convvelo -- the shape `restart_io` already had. `convvelo.fypp` 1127 -> 913
@@ -192,7 +192,7 @@ np=2 and GPU np=1, the GPU suite at the same 15 environmental failures, and
 
 ## Settled recently: the six xz pack kernels stay written out
 
-`src/mpi/mpi_transpose.f90`. All six were read; the file stays plain `.f90`
+`src/common/mpi/mpi_transpose.f90`. All six were read; the file stays plain `.f90`
 and no macro was introduced. The reasoning is now a comment above
 `repack_zTOx_local`, so it is at the site rather than only here.
 
@@ -406,8 +406,8 @@ regression bisects to one peel. The gate, none of which is optional:
    `FFTW_PATIENT` patched to `FFTW_ESTIMATE`. The working recipe: `git archive
    HEAD` into a scratch dir, `sed` the plan type, build, then run
    `mpirun -np 2 .../channel` in a directory holding
-   `tests/convvelo/dns_runtime.in` as `dns.in` and
-   `tests/data/start_field_scalar.out` as `Dati.cart.out`, and `cmp` the
+   `tests/channel/convvelo/dns_runtime.in` as `dns.in` and
+   `tests/channel/data/start_field_scalar.out` as `Dati.cart.out`, and `cmp` the
    `convvelo.*.bin`, `Dati.cart*.out` and `Runtimedata*` outputs. That deck
    drives convvelo, pressure_output and the solver in one run. `run.log`
    always differs -- autotune timings and rank interleaving.
@@ -453,7 +453,7 @@ ranks, i.e. oversubscription). The recipe, from the repo root:
 ```
 CHANNEL_COMM=nccl CHANNEL_NPY=2 CHANNEL_Y_SOLVER=pipelined_lu \
 CHANNEL_Y_PIPELINE_BATCHES=3 mpiexec -n 2 build-cetus/test_regression \
-tests/data/dns_test_npy2.in
+tests/channel/data/dns_test_npy2.in
 ```
 
 It checks against the committed reference, so a PASS is real evidence. And

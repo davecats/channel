@@ -18,7 +18,7 @@ Copy the block below as the opening message.
 Continue the **local constant wall heat flux (isoflux, H2) scalar campaign**.
 The boundary condition is implemented and verified; read `ISOFLUX_BC_PLAN.md`
 §9 first for the state, and §1 and §5 for the physics and the configuration
-question. `src/physics/README.md` and the "How to work" section of
+question. `src/channel/README.md` and the "How to work" section of
 `NEXT_SESSION.md` apply unchanged.
 
 The condition is a deck setting, per scalar — the production case uses three

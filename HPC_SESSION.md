@@ -3,7 +3,7 @@
 Copy the block at the end as the opening message of the cluster session.
 
 Branch: **`main_GPU`** (`git@github.com:davecats/channel.git`), at `385552e`.
-Read this file, then `src/physics/README.md`, then `NEXT_SESSION.md` (whose
+Read this file, then `src/channel/README.md`, then `NEXT_SESSION.md` (whose
 "Do this first" is a *different*, still-open subject — the pack kernels).
 
 ---
@@ -99,9 +99,9 @@ Then, in order:
    production binary multi-rank, and it fails here purely environmentally.
 2. **The three y-solver paths, each multi-rank.** They are independent code:
    ```bash
-   CHANNEL_Y_SOLVER=schur        CHANNEL_NPY=4 $REPO/tools/hunter_mpiexec.sh -np 4 ./channel
-   CHANNEL_Y_SOLVER=pipelined_lu CHANNEL_NPY=4 $REPO/tools/hunter_mpiexec.sh -np 4 ./channel
-   CHANNEL_NPXZ=4 CHANNEL_NPY=1  $REPO/tools/hunter_mpiexec.sh -np 4 ./channel
+   CHANNEL_Y_SOLVER=schur        CHANNEL_NPY=4 $REPO/tools/hunter/hunter_mpiexec.sh -np 4 ./channel
+   CHANNEL_Y_SOLVER=pipelined_lu CHANNEL_NPY=4 $REPO/tools/hunter/hunter_mpiexec.sh -np 4 ./channel
+   CHANNEL_NPXZ=4 CHANNEL_NPY=1  $REPO/tools/hunter/hunter_mpiexec.sh -np 4 ./channel
    ```
 3. **Both transports**, since NCCL and MPI differ in *schedule*, not just
    transport: `CHANNEL_COMM=mpi` and `CHANNEL_COMM=nccl`. NCCL needs **one GPU
@@ -135,8 +135,8 @@ mixer is bit-identical but `EXP(dcmplx(0,phase))` and the `tanh` mesh come from
 each compiler's libm. So compare GPU-to-GPU and CPU-to-CPU exactly, and
 GPU-to-CPU with a tolerance.
 
-Beyond that, `tests/compare_complex_fields.py` compares fields, and
-`tests/data/` holds committed reference `end_field*.out` for the small decks.
+Beyond that, `tests/channel/compare_complex_fields.py` compares fields, and
+`tests/channel/data/` holds committed reference `end_field*.out` for the small decks.
 
 **`ctest` green is necessary and not sufficient.** Run the `channel` binary
 yourself and check `$?` — that is how it once segfaulted in `MPI_Finalize` on
@@ -153,7 +153,7 @@ CHANNEL_NPXZ divides nzd            (nzd = 3*nz, adjusted by the FFT-fit logic)
 ```
 
 The bundled decks are tiny — the test decks are `nx=5 ny=16 nz=8`, which will
-tell you nothing about performance. `examples/channel_kmm1987/dns.in`
+tell you nothing about performance. `examples/channel/kmm1987/dns.in`
 (`nx=95 ny=128 nz=80`, Re_tau ~ 180) is the smallest realistic case and the
 right starting point; scale it up from there for strong/weak scaling. Choose
 `nx+1` and `nzd` with plenty of divisors — `nx=95` gives `nx+1 = 96` and
@@ -169,7 +169,7 @@ and set `nstep` to something small and fixed rather than using `t_max`.
 
 ## Step 4 — performance
 
-**Bind every rank to its own APU.** Launch through `tools/hunter_mpiexec.sh`
+**Bind every rank to its own APU.** Launch through `tools/hunter/hunter_mpiexec.sh`
 (`mpiexec -np N --cpu-bind list:0-23:24-47:48-71:72-95 --gpu-bind list:0:1:2:3`,
 extended to N ranks). Unbound, all ranks run on APU 0's cores and, with
 `HSA_XNACK=1`, their arrays live in APU 0's memory: on 2 and 4 ranks the
@@ -229,7 +229,7 @@ allocating, which is the quickest way to see whether a case will fit.
   writing the seed mixer: correct at `-O0`, constant output at `-O2`). If you
   write any hash or PRNG here, test it at `-O2`, not at the project's `-O0`.
 - **CPU runs are not bit-reproducible** unless `FFTW_PATIENT` is patched to
-  `FFTW_ESTIMATE` in `src/fft/ffts.fypp`. Irrelevant on the GPU path, relevant
+  `FFTW_ESTIMATE` in `src/common/fft/ffts.fypp`. Irrelevant on the GPU path, relevant
   the moment you compare against the CPU build.
 
 ## Open questions worth answering while you are there
@@ -247,7 +247,7 @@ allocating, which is the quickest way to see whether a case will fit.
 ## Opening message for the cluster session
 
 > Continue `channel` on the HPC cluster, on branch `main_GPU`. Read
-> `HPC_SESSION.md` first, then `src/physics/README.md`, and the memory notes
+> `HPC_SESSION.md` first, then `src/channel/README.md`, and the memory notes
 > `channel-src-layout` and `channel-verification-gates`.
 >
 > Goal, in order: (1) build with NVHPC for this cluster's GPU architecture and
@@ -255,7 +255,7 @@ allocating, which is the quickest way to see whether a case will fit.
 > multi-rank failures listed in `HPC_SESSION.md` are the known UCX environment
 > bug or real — this is the first time the distributed GPU path will run on
 > healthy hardware, and nothing beyond np=1 has ever been validated; (3) once
-> multi-GPU is trusted, scale `examples/channel_kmm1987/dns.in` up and measure
+> multi-GPU is trusted, scale `examples/channel/kmm1987/dns.in` up and measure
 > strong and weak scaling across `CHANNEL_NPY`/`CHANNEL_NPXZ`,
 > `CHANNEL_COMM=mpi` vs `nccl`, and the two y solvers.
 >

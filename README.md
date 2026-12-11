@@ -40,39 +40,44 @@ at a friction Reynolds number of Re_tau = 500<br/>
 
 ## Repository Layout
 
-The source tree is split by *who owns a file*. `src/physics/` is the layer a
-user changes to solve a different problem; everything else is machinery that a
-normal case never needs to touch. See
-[`src/physics/README.md`](src/physics/README.md) for which file to edit for
+The two geometries are siblings: `src/channel/` holds what only the plane
+channel uses, `src/pipe/` what only the pipe uses, and `src/common/` the
+machinery both share. Inside `src/channel/` the files are split by *who owns a
+file*: `src/channel/physics/` is the layer a user changes to solve a different
+problem; everything else is machinery that a normal case never needs to touch.
+See [`src/channel/README.md`](src/channel/README.md) for which file to edit for
 which change.
 
 ```text
-src/channel.f90              Channel-flow DNS executable (`channel`)
-src/pipe/                    Pipe-flow DNS executable (`pipe`): grid, right-hand
-                             side, coupled radial solve, I/O, and its tests
-src/physics/                 The equations, their operators, the boundary
-                             conditions and the run state -- what you edit
-src/numerics/                Discretisation: grid, compact stencils, transforms,
-                             and the wall-normal component solve every problem
-                             in the code goes through
-src/linsolve/                Compact and wall-normal line solvers
-src/fft/                     FFT backends
-src/mpi/                     MPI decomposition, transposes, autotuning
-src/gpu/                     NCCL/RCCL C bridge and Fortran communication wrapper
-src/io/                      Input deck parser, restart files, diagnostics,
-                             pressure and convvelo output
-src/run/                     Case setup and the time-stepping driver
-src/util/                    Environment options, scratch workspace, profiler
+src/common/                  Shared by both geometries
+  numerics/                  Grid and decomposition, run state, the spectral <->
+                             physical round trip and its products, banded LU
+  fft/                       FFT backends (FFTW, cuFFT, hipFFT)
+  mpi/                       Transposes
+  gpu/                       NCCL/RCCL C bridge and Fortran communication wrapper
+  util/                      Environment options, scratch workspace, profiler
                              markers, build-time switches (build_options.h)
-src/post/                    post_pressure and post_convvelo executables
-src/test/                    Fortran test programs
-cmake/                       CMake helper modules and CTest definitions
-tests/                       Regression input and reference data
-examples/                    Example dns.in input decks; examples/pipe holds
-                             the pipe decks
-postpro/                     Python post-processing utilities
-tools/                       Hunter build/job scripts and Python helpers;
-                             tools/pipe holds the pipe's Python tools
+src/channel/                 Plane channel
+  channel.f90                The channel executable (`channel`)
+  physics/                   The equations, their operators, the boundary
+                             conditions, the start field -- what you edit
+  numerics/                  Compact stencils and the wall-normal component
+                             solve every channel problem goes through
+  linsolve/                  Compact and wall-normal line solvers
+  io/                        Input deck, restart files, diagnostics, pressure
+                             and convvelo output
+  run/                       Case setup, time-stepping driver, MPI autotune
+  post/                      post_pressure and post_convvelo executables
+  test/                      Fortran test programs
+src/pipe/                    Circular pipe: grid, right-hand side, coupled
+                             radial solve, I/O, the `pipe` executable; test/
+cmake/                       CMake helper modules; channel_tests.cmake and
+                             pipe_tests.cmake define the tests
+tests/channel/, tests/pipe/  Test input and reference data
+examples/channel/, examples/pipe/   Example input decks
+tools/channel/, tools/pipe/  Python tools of each geometry
+tools/hunter/                Build/job scripts for Hunter (HLRS)
+postpro/                     Python post-processing of channel output
 ```
 
 Two file extensions are used beyond `.f90`: `.fypp` is a source expanded by
@@ -151,7 +156,7 @@ For LLVM Flang, the current CMake path is configured for AMD offload and uses
 
 `pipe` is built by default with GNU Fortran (CPU) and nvfortran (NVIDIA GPU);
 with the other compilers, add `-DCHANNEL_BUILD_PIPE=ON` to the configure line
-above, e.g. `tools/build_hunter_amd.sh -DCHANNEL_BUILD_PIPE=ON`:
+above, e.g. `tools/hunter/build_hunter_amd.sh -DCHANNEL_BUILD_PIPE=ON`:
 
 ```bash
 cmake -S . -B build -DCHANNEL_BUILD_PIPE=ON ...   # compiler options as above
@@ -194,7 +199,7 @@ For example:
 
 ```bash
 mkdir -p runs/kmm1987
-cp examples/channel_kmm1987/dns.in runs/kmm1987/
+cp examples/channel/kmm1987/dns.in runs/kmm1987/
 cd runs/kmm1987
 mpirun -np 4 /path/to/build/channel
 ```
@@ -476,7 +481,7 @@ to the `[convvelo]` section in `dns.in`, and writes a raw statistics file:
 mpirun -np 4 /path/to/build/post_convvelo
 ```
 
-The Python scripts in `postpro/` and `tools/export_scalar_raw_statistics.py` are utilities
+The Python scripts in `postpro/` and `tools/channel/export_scalar_raw_statistics.py` are utilities
 for converting or deriving statistics from the binary output. They require the
 Python scientific stack used by the local scripts (`numpy`, `xarray`, `dask`, `xrft`,
 and related dependencies).
@@ -485,10 +490,10 @@ and related dependencies).
 
 Two paper-inspired input decks are included:
 
-- `examples/channel_kmm1987/dns.in`: full channel-flow case based on
+- `examples/channel/kmm1987/dns.in`: full channel-flow case based on
   Kim, Moin & Moser (1987), with `Lx = 4*pi`, `Lz = 2*pi`, and parameters chosen
   for the code's constant-bulk-flow convention.
-- `examples/mfu_jm1991/dns.in`: minimal-flow-unit case based on
+- `examples/channel/mfu_jm1991/dns.in`: minimal-flow-unit case based on
   Jimenez & Moin (1991), using `Re = 3000`, `Lx = pi`, and `Lz = 0.30*pi`.
 
 `examples/pipe/` holds the pipe decks (`cyl.in` format), from small benchmark

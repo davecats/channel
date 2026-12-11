@@ -64,7 +64,7 @@ endfunction()
 # Sources
 # --------------------------------------------------------------------
 set(CHANNEL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
-set(CHANNEL_NCCL_P2P_SOURCE "${CHANNEL_SOURCE_DIR}/gpu/channel_nccl_p2p.c")
+set(CHANNEL_NCCL_P2P_SOURCE "${CHANNEL_SOURCE_DIR}/common/gpu/channel_nccl_p2p.c")
 
 # --------------------------------------------------------------------
 # fypp preprocessing
@@ -81,10 +81,10 @@ endif()
 # expander is given and the dependency glob below are built from this one list,
 # so a new definition directory only has to be named once.
 set(CHANNEL_FYPP_INCLUDE_DIRS
-    "${CHANNEL_SOURCE_DIR}/physics"
-    "${CHANNEL_SOURCE_DIR}/numerics"
-    "${CHANNEL_SOURCE_DIR}/io"
-    "${CHANNEL_SOURCE_DIR}/linsolve")
+    "${CHANNEL_SOURCE_DIR}/channel/physics"
+    "${CHANNEL_SOURCE_DIR}/channel/numerics"
+    "${CHANNEL_SOURCE_DIR}/channel/io"
+    "${CHANNEL_SOURCE_DIR}/channel/linsolve")
 
 set(CHANNEL_FYPP_INCLUDE_FLAGS)
 foreach(dir IN LISTS CHANNEL_FYPP_INCLUDE_DIRS)
@@ -118,32 +118,33 @@ function(channel_fypp_generate out_var)
 endfunction()
 
 channel_fypp_generate(SPECTRAL_GENERATED_SOURCES
-    ${CHANNEL_SOURCE_DIR}/util/byte_workspace.fypp
-    ${CHANNEL_SOURCE_DIR}/fft/ffts.fypp
+    ${CHANNEL_SOURCE_DIR}/common/util/byte_workspace.fypp
+    ${CHANNEL_SOURCE_DIR}/common/fft/ffts.fypp
 )
 
 channel_fypp_generate(CHANNEL_GENERATED_SOURCES
-    ${CHANNEL_SOURCE_DIR}/numerics/compact_component_solve.fypp
-    ${CHANNEL_SOURCE_DIR}/physics/channel_equations.fypp
-    ${CHANNEL_SOURCE_DIR}/io/pressure_output.fypp
-    ${CHANNEL_SOURCE_DIR}/io/runtime_diagnostics.fypp
-    ${CHANNEL_SOURCE_DIR}/io/convvelo.fypp
-    ${CHANNEL_SOURCE_DIR}/run/case_setup.fypp
-    ${CHANNEL_SOURCE_DIR}/linsolve/compact_line_solvers.fypp
-    ${CHANNEL_SOURCE_DIR}/linsolve/y_line_solvers.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/numerics/compact_component_solve.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/physics/channel_equations.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/io/pressure_output.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/io/runtime_diagnostics.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/io/convvelo.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/run/case_setup.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/linsolve/compact_line_solvers.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/linsolve/y_line_solvers.fypp
 )
 
 channel_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
-    ${CHANNEL_SOURCE_DIR}/test/test_convvelo_utils.fypp
+    ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_utils.fypp
 )
 
-# Two libraries.  spectral_core is the part that knows nothing about the
-# equations being solved: the grid and decomposition, the run state, the FFTs,
-# the transposes and the spectral <-> physical round trip with its products,
-# config and restart I/O.  channel_core adds the channel formulation (v-eta
-# equations, compact wall-normal solvers, statistics, autotune, driver) on top.
-# Another set of equations (the pipe target) links spectral_core alone; that
-# spectral_core links nothing above it is what keeps the layering honest.
+# One library per directory of src/.  spectral_core (src/common) is the part
+# that knows nothing about the geometry or the equations being solved: the grid
+# and decomposition, the run state, the FFTs, the transposes and the spectral
+# <-> physical round trip with its products.  channel_core (src/channel) adds
+# the plane channel (v-eta equations, compact wall-normal solvers, deck,
+# restart, statistics, autotune, driver) on top; pipe_core (src/pipe) adds the
+# pipe.  Both link spectral_core alone, and spectral_core links nothing above
+# it: that is what keeps the layering honest.
 #
 # Every target_* setting below is applied to all core libraries (foreach over
 # CHANNEL_CORE_LIBS, which includes pipe_core), so they always compile with the
@@ -152,44 +153,42 @@ channel_fypp_generate(CHANNEL_GENERATED_TEST_SOURCES
 # Grouped by layer, in the order the layers stack.  CMake resolves Fortran
 # module dependencies itself, so this order is for the reader.
 add_library(spectral_core
-    # util/ -- no domain vocabulary, depends on nothing in the code
-    ${CHANNEL_SOURCE_DIR}/util/env_options.f90
-    ${CHANNEL_SOURCE_DIR}/util/roctx.f90
-    ${CHANNEL_SOURCE_DIR}/util/emu_round.f90
-    # numerics/ -- grid and dense linear algebra
-    ${CHANNEL_SOURCE_DIR}/numerics/channel_grid.f90
-    ${CHANNEL_SOURCE_DIR}/numerics/banded_lu.f90
-    ${CHANNEL_SOURCE_DIR}/fft/fft_kinds.f90
-    # physics/ -- the state the equations act on
-    ${CHANNEL_SOURCE_DIR}/physics/channel_state.f90
+    # common/util/ -- no domain vocabulary, depends on nothing in the code
+    ${CHANNEL_SOURCE_DIR}/common/util/env_options.f90
+    ${CHANNEL_SOURCE_DIR}/common/util/roctx.f90
+    ${CHANNEL_SOURCE_DIR}/common/util/emu_round.f90
+    # common/numerics/ -- grid, dense linear algebra, the state the equations act on
+    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_grid.f90
+    ${CHANNEL_SOURCE_DIR}/common/numerics/banded_lu.f90
+    ${CHANNEL_SOURCE_DIR}/common/fft/fft_kinds.f90
+    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_state.f90
     # communication
-    ${CHANNEL_SOURCE_DIR}/gpu/y_pipeline_nccl.f90
-    ${CHANNEL_SOURCE_DIR}/mpi/mpi_transpose.f90
-    # io/
-    ${CHANNEL_SOURCE_DIR}/io/config.f90
-    ${CHANNEL_SOURCE_DIR}/io/restart_io.f90
+    ${CHANNEL_SOURCE_DIR}/common/gpu/y_pipeline_nccl.f90
+    ${CHANNEL_SOURCE_DIR}/common/mpi/mpi_transpose.f90
     # expanded from .fypp: byte_workspace, ffts
     ${SPECTRAL_GENERATED_SOURCES}
     # the round trip and its products
-    ${CHANNEL_SOURCE_DIR}/numerics/spectral_products.f90
-    ${CHANNEL_SOURCE_DIR}/numerics/channel_transforms.f90
+    ${CHANNEL_SOURCE_DIR}/common/numerics/spectral_products.f90
+    ${CHANNEL_SOURCE_DIR}/common/numerics/channel_transforms.f90
 )
 
 add_library(channel_core
-    # numerics/ -- the compact stencils
-    ${CHANNEL_SOURCE_DIR}/numerics/stencil_coefficients.f90
-    # physics/ -- wall conditions and the start field
-    ${CHANNEL_SOURCE_DIR}/physics/channel_bcs.f90
-    ${CHANNEL_SOURCE_DIR}/physics/initial_condition.f90
+    # channel/numerics/ -- the compact stencils
+    ${CHANNEL_SOURCE_DIR}/channel/numerics/stencil_coefficients.f90
+    # channel/physics/ -- wall conditions and the start field
+    ${CHANNEL_SOURCE_DIR}/channel/physics/channel_bcs.f90
+    ${CHANNEL_SOURCE_DIR}/channel/physics/initial_condition.f90
     # wall-normal solvers and decomposition choice
-    ${CHANNEL_SOURCE_DIR}/linsolve/y_schur_solver.f90
-    ${CHANNEL_SOURCE_DIR}/mpi/mpi_autotune.f90
-    # io/
-    ${CHANNEL_SOURCE_DIR}/io/convvelo_io.f90
+    ${CHANNEL_SOURCE_DIR}/channel/linsolve/y_schur_solver.f90
+    ${CHANNEL_SOURCE_DIR}/channel/run/mpi_autotune.f90
+    # channel/io/ -- the deck, restart files, convvelo output
+    ${CHANNEL_SOURCE_DIR}/channel/io/config.f90
+    ${CHANNEL_SOURCE_DIR}/channel/io/restart_io.f90
+    ${CHANNEL_SOURCE_DIR}/channel/io/convvelo_io.f90
     # everything else expanded from .fypp
     ${CHANNEL_GENERATED_SOURCES}
-    # run/
-    ${CHANNEL_SOURCE_DIR}/run/driver.f90
+    # channel/run/
+    ${CHANNEL_SOURCE_DIR}/channel/run/driver.f90
 )
 target_link_libraries(channel_core PUBLIC spectral_core)
 set(CHANNEL_CORE_LIBS spectral_core channel_core)
@@ -226,7 +225,7 @@ if(CHANNEL_BUILD_PIPE)
 endif()
 
 foreach(_lib IN LISTS CHANNEL_CORE_LIBS)
-    target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/util")
+    target_include_directories(${_lib} PUBLIC "${CHANNEL_SOURCE_DIR}/common/util")
 endforeach()
 
 # --------------------------------------------------------------------
@@ -248,7 +247,7 @@ if(CHANNEL_HALF_CHANNEL)
 endif()
 
 # --------------------------------------------------------------------
-# Single precision (src/fft/fft_kinds.f90, RHS_COMPLEX in build_options.h)
+# Single precision (src/common/fft/fft_kinds.f90, RHS_COMPLEX in build_options.h)
 # --------------------------------------------------------------------
 # The xz round trip in single precision -- the z and x transforms, the
 # physical-space fields and their products (VVdz, VVdx, rVVdx, products) and
@@ -303,13 +302,13 @@ endforeach()
 # --------------------------------------------------------------------
 # Executable
 # --------------------------------------------------------------------
-add_executable(channel ${CHANNEL_SOURCE_DIR}/channel.f90)
+add_executable(channel ${CHANNEL_SOURCE_DIR}/channel/channel.f90)
 target_link_libraries(channel PRIVATE channel_core)
 
-add_executable(post_pressure ${CHANNEL_SOURCE_DIR}/post/post_pressure.f90)
+add_executable(post_pressure ${CHANNEL_SOURCE_DIR}/channel/post/post_pressure.f90)
 target_link_libraries(post_pressure PRIVATE channel_core)
 
-add_executable(post_convvelo ${CHANNEL_SOURCE_DIR}/post/post_convvelo.f90)
+add_executable(post_convvelo ${CHANNEL_SOURCE_DIR}/channel/post/post_convvelo.f90)
 target_link_libraries(post_convvelo PRIVATE channel_core)
 
 # --------------------------------------------------------------------
@@ -318,13 +317,13 @@ target_link_libraries(post_convvelo PRIVATE channel_core)
 
 set(TEST_NPROCS 1 CACHE STRING "Number of MPI ranks for regression test")
 
-add_executable(test_regression ${CHANNEL_SOURCE_DIR}/test/test_regression.f90)
+add_executable(test_regression ${CHANNEL_SOURCE_DIR}/channel/test/test_regression.f90)
 target_link_libraries(test_regression PRIVATE channel_core)
 
-add_executable(test_regression_scalar ${CHANNEL_SOURCE_DIR}/test/test_regression_scalar.f90)
+add_executable(test_regression_scalar ${CHANNEL_SOURCE_DIR}/channel/test/test_regression_scalar.f90)
 target_link_libraries(test_regression_scalar PRIVATE channel_core)
 
-add_executable(test_pressure_dpdy ${CHANNEL_SOURCE_DIR}/test/test_pressure_dpdy.f90)
+add_executable(test_pressure_dpdy ${CHANNEL_SOURCE_DIR}/channel/test/test_pressure_dpdy.f90)
 target_link_libraries(test_pressure_dpdy PRIVATE channel_core)
 
 # Shared by three test executables.  Compiling it once as its own target keeps
@@ -332,38 +331,38 @@ target_link_libraries(test_pressure_dpdy PRIVATE channel_core)
 add_library(test_convvelo_utils STATIC ${CHANNEL_GENERATED_TEST_SOURCES})
 target_link_libraries(test_convvelo_utils PUBLIC channel_core)
 
-add_executable(test_convvelo_stats ${CHANNEL_SOURCE_DIR}/test/test_convvelo_stats.f90)
+add_executable(test_convvelo_stats ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_stats.f90)
 target_link_libraries(test_convvelo_stats PRIVATE test_convvelo_utils)
 
-add_executable(test_convvelo_direct ${CHANNEL_SOURCE_DIR}/test/test_convvelo_direct.f90)
+add_executable(test_convvelo_direct ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_direct.f90)
 target_link_libraries(test_convvelo_direct PRIVATE channel_core)
 
-add_executable(test_convvelo_runtime ${CHANNEL_SOURCE_DIR}/test/test_convvelo_runtime.f90)
+add_executable(test_convvelo_runtime ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_runtime.f90)
 target_link_libraries(test_convvelo_runtime PRIVATE test_convvelo_utils)
 
-add_executable(test_convvelo_mpi_io ${CHANNEL_SOURCE_DIR}/test/test_convvelo_mpi_io.f90)
+add_executable(test_convvelo_mpi_io ${CHANNEL_SOURCE_DIR}/channel/test/test_convvelo_mpi_io.f90)
 target_link_libraries(test_convvelo_mpi_io PRIVATE channel_core)
 
-add_executable(test_post_convvelo ${CHANNEL_SOURCE_DIR}/test/test_post_convvelo.f90)
+add_executable(test_post_convvelo ${CHANNEL_SOURCE_DIR}/channel/test/test_post_convvelo.f90)
 target_link_libraries(test_post_convvelo PRIVATE test_convvelo_utils)
 
-add_executable(test_y_pencil_transpose ${CHANNEL_SOURCE_DIR}/test/test_y_pencil_transpose.f90)
+add_executable(test_y_pencil_transpose ${CHANNEL_SOURCE_DIR}/channel/test/test_y_pencil_transpose.f90)
 target_link_libraries(test_y_pencil_transpose PRIVATE channel_core)
 
-add_executable(test_mean_correction ${CHANNEL_SOURCE_DIR}/test/test_mean_correction.f90)
+add_executable(test_mean_correction ${CHANNEL_SOURCE_DIR}/channel/test/test_mean_correction.f90)
 target_link_libraries(test_mean_correction PRIVATE channel_core)
 
-add_executable(test_mpi_autotune_candidates ${CHANNEL_SOURCE_DIR}/test/test_mpi_autotune_candidates.f90)
+add_executable(test_mpi_autotune_candidates ${CHANNEL_SOURCE_DIR}/channel/test/test_mpi_autotune_candidates.f90)
 target_link_libraries(test_mpi_autotune_candidates PRIVATE channel_core)
 
-add_executable(test_scalar_neumann ${CHANNEL_SOURCE_DIR}/test/test_scalar_neumann.f90)
+add_executable(test_scalar_neumann ${CHANNEL_SOURCE_DIR}/channel/test/test_scalar_neumann.f90)
 target_link_libraries(test_scalar_neumann PRIVATE channel_core)
 
 # Add a CTest target
 enable_testing()
-include(cmake/tests.cmake)
+include(cmake/channel_tests.cmake)
 if(CHANNEL_BUILD_PIPE)
-    include(cmake/pipe.cmake)
+    include(cmake/pipe_tests.cmake)
 endif()
 
 # --------------------------------------------------------------------
@@ -658,8 +657,8 @@ endif()
 # --------------------------------------------------------------------
 # Physics-option compile check
 # --------------------------------------------------------------------
-# Registered here, not in cmake/tests.cmake, because it needs
-# CMAKE_Fortran_FLAGS -- which is set in the block above, after tests.cmake is
+# Registered here, not in cmake/channel_tests.cmake, because it needs
+# CMAKE_Fortran_FLAGS -- which is set in the block above, after channel_tests.cmake is
 # included.  GNU only: the check passes gfortran's -fsyntax-only and -J, and
 # the GPU compilers are exercised by hand anyway.
 if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
