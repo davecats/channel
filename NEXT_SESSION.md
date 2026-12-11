@@ -7,7 +7,7 @@
 
 > **Note (Aug 4 2026): the source tree was reorganised after most of this file
 > was written.** `src/core/` no longer exists; sources now live under
-> `src/channel/physics/`, `src/numerics/`, `src/channel/io/`, `src/channel/run/` and `src/common/util/`, and
+> `src/channel/physics/`, `src/channel/numerics/` and `src/common/numerics/`, `src/channel/io/`, `src/channel/run/` and `src/common/util/`, and
 > several modules were renamed (`dnsdata` -> `channel_setup`, `compact_stencils`
 > -> `stencil_coefficients`, `channel_stencils.fypph` -> `stencil_macros.fypph`,
 > `statistics` -> `runtime_diagnostics`, `rbmat` -> `banded_lu`, `header.h` ->

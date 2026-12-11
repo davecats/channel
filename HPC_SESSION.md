@@ -2,7 +2,7 @@
 
 Copy the block at the end as the opening message of the cluster session.
 
-Branch: **`main_GPU`** (`git@github.com:davecats/channel.git`), at `385552e`.
+Branch: **`main_GPU`**, called `main` since Dec 11 2026 (`git@github.com:davecats/channel.git`), at `385552e`.
 Read this file, then `src/channel/README.md`, then `NEXT_SESSION.md` (whose
 "Do this first" is a *different*, still-open subject — the pack kernels).
 
@@ -246,7 +246,7 @@ allocating, which is the quickest way to see whether a case will fit.
 
 ## Opening message for the cluster session
 
-> Continue `channel` on the HPC cluster, on branch `main_GPU`. Read
+> Continue `channel` on the HPC cluster, on branch `main`. Read
 > `HPC_SESSION.md` first, then `src/channel/README.md`, and the memory notes
 > `channel-src-layout` and `channel-verification-gates`.
 >

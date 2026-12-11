@@ -72,8 +72,8 @@ src/channel/                 Plane channel
   test/                      Fortran test programs
 src/pipe/                    Circular pipe: grid, right-hand side, coupled
                              radial solve, I/O, driver; test/
-cmake/                       CMake helper modules; channel_tests.cmake and
-                             pipe_tests.cmake define the tests
+cmake/                       CMake helper modules; channel_tests.cmake,
+                             pipe_tests.cmake and ff_tests.cmake define the tests
 tests/channel/, tests/pipe/  Test input and reference data
 examples/channel/, examples/pipe/   Example input decks
 tools/channel/, tools/pipe/  Python tools of each geometry
@@ -152,6 +152,11 @@ cmake --build build-amd -j
 
 For LLVM Flang, the current CMake path is configured for AMD offload and uses
 `gfx942` in the compiler flags. Adjust `CMakeLists.txt` if your target GPU differs.
+
+On HLRS Hunter, `tools/hunter/build_hunter_amd.sh` (LLVM Flang) and
+`tools/hunter/build_hunter_cray.sh` (CCE) load the modules, build hipfort when
+needed, and configure and build; `tools/hunter/hunter_job.pbs` is a job script
+and `tools/hunter/hunter_mpiexec.sh` the launcher that binds each rank to its APU.
 
 ### The Pipe Target
 
@@ -529,10 +534,11 @@ References:
 
 - Geometries are the plane channel and the circular pipe, both periodic in the
   homogeneous directions.
-- No immersed-boundary or arbitrary geometry support is active in this branch.
+- No immersed-boundary or arbitrary geometry support.
 - Runtime input is INI-based only; old positional `dns.in` files are obsolete.
-- Restart metadata must exactly match the case file; there is no automatic restart
-  interpolation or resizing.
+- Restart metadata must exactly match the case file; the code does not interpolate
+  or resize a restart itself. Use `postpro/interpolate_restart.py` (mesh) or
+  `postpro/add_restart_scalars.py` (scalars) first.
 - The CPU build uses FFTW; GPU builds use vendor FFT/sparse libraries and depend
   strongly on the compiler environment.
 - `CHANNEL_COMM=nccl` requires NCCL/RCCL discovery at CMake configure time.
