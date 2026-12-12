@@ -530,6 +530,13 @@ References:
 - Kim, Moin & Moser (1987), `https://chaosbook.org/library/KimJFM87.pdf`
 - Jimenez & Moin (1991), `https://torroja.dmt.upm.es/pubs/1990s/jim_moin_91.pdf`
 
+## Authors
+
+- Dr.-Ing. Davide Gatti
+- Dr.-Ing. Jonathan Neuhauser
+
+The code has been developed using Claude Code with the Opus and Fable models.
+
 ## Known Limitations
 
 - Geometries are the plane channel and the circular pipe, both periodic in the

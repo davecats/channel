@@ -5,10 +5,9 @@
 !                                            !
 !============================================!
 !
-! This program has been written following the
-! KISS (Keep it Simple and Stupid) philosophy
-!
-! Author: Dr.-Ing. Davide Gatti
+! Authors: Dr.-Ing. Davide Gatti
+!          Dr.-Ing. Jonathan Neuhauser
+! The code has been developed using Claude Code with the Opus and Fable models.
 !
 
 #include "build_options.h"
