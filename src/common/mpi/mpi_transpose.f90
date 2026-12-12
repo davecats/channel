@@ -1,13 +1,15 @@
 !============================================!
 !                                            !
-!            Distributed Traspose            !
+!            Distributed Transpose           !
 !                  for the                   !
 !      Direct Numerical Simulation (DNS)     !
-!        of a turbulent channel flow         !
+!    of turbulent channel and pipe flows     !
 !                                            !
 !============================================!
 !
-! Author: Dr. Davide Gatti
+! Authors: Dr.-Ing. Davide Gatti
+!          Dr.-Ing. Jonathan Neuhauser
+! The code has been developed using Claude Code with the Opus and Fable models.
 ! Date  : 15/Apr/2019
 !
 

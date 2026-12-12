@@ -6,10 +6,9 @@
 !                                            !
 !============================================!
 !
-! This program has been written following the
-! KISS (Keep it Simple and Stupid) philosophy
-!
-! Author: Dr.-Ing. Davide Gatti
+! Authors: Dr.-Ing. Davide Gatti
+!          Dr.-Ing. Jonathan Neuhauser
+! The code has been developed using Claude Code with the Opus and Fable models.
 !
 ! One program for both geometries.  The geometry is, in order of precedence:
 !   1. the first argument:              ff channel | ff pipe
